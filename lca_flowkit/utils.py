@@ -6,7 +6,7 @@ else in the package:
 
 - how text is normalised before matching;
 - how IDs are recovered from heterogeneous payloads;
-- how inputs are classified as JSON-LD or EcoSpold1;
+- how inputs are classified as JSON-LD;
 - how location payloads are turned into a common representation.
 
 Keeping those rules in one module avoids subtle drift between readers and
@@ -123,7 +123,7 @@ def iter_source_entries(source: str) -> list[tuple[str, bytes]]:
 
     - directory trees;
     - ZIP and ``.zolca`` archives;
-    - single JSON/XML files for focused tests and small method inputs.
+    - single JSON files for focused tests and small method inputs.
 
     The returned list always contains ``(relative_path, raw_bytes)`` pairs so
     the later readers can work identically regardless of storage container.
@@ -148,19 +148,15 @@ def iter_source_entries(source: str) -> list[tuple[str, bytes]]:
                 ]
         except BadZipFile as exc:
             raise DataFormatError(f"Failed to open archive {source}: {exc}") from exc
-    if suffix in {".json", ".jsonld", ".xml", ".spold"}:
+    if suffix in {".json", ".jsonld"}:
         return [(path.name, path.read_bytes())]
     raise DataFormatError(
-        f"Unsupported input source: {source}. Supported inputs are folders, .zip archives, .zolca archives, .json files, .xml files, and .spold files."
+        f"Unsupported input source: {source}. Supported inputs are JSON-LD folders, .zip archives, .zolca archives, and .json files."
     )
 
 
 def detect_source_family(entries: Iterable[tuple[str, bytes]]) -> str:
-    """Classify a source bundle as JSON-LD or EcoSpold1 before parsing.
-
-    Mixed JSON and XML bundles are rejected because the rest of the package
-    expects one coherent source family per call.
-    """
+    """Classify a source bundle as JSON-LD before parsing."""
     has_json = False
     has_xml = False
     for rel_path, _raw in entries:
@@ -171,10 +167,8 @@ def detect_source_family(entries: Iterable[tuple[str, bytes]]) -> str:
             has_xml = True
     if has_json and not has_xml:
         return "jsonld"
-    if has_xml and not has_json:
-        return "ecospold1"
-    if has_json and has_xml:
-        raise DataFormatError("Mixed JSON and XML inputs are not supported in one source bundle")
+    if has_xml:
+        raise DataFormatError("XML/SPOLD inputs are not supported. Use openLCA JSON-LD instead.")
     raise DataFormatError("No supported data files were found in the input source")
 
 

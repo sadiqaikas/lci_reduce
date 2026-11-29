@@ -458,6 +458,7 @@ def build_process_contribution_bundle(
     *,
     strict_units: bool,
     max_rows_per_process: int = 300000,
+    activity_tolerance: float = 1e-12,
 ) -> tuple[ContributionBundle, list[WarningRecord]]:
     """Build the full characterised contribution bundle for one process.
 
@@ -465,8 +466,8 @@ def build_process_contribution_bundle(
     workflows:
 
     - the reducer consumes ``bundle.matrix`` to choose retained exchanges;
-    - the priority generator consumes the same matrix to audit entry thresholds,
-      ``eta``, and ``loss_max``.
+    - the priority generator consumes the same matrix to compute source-flow
+      exposure shares over LCIA/CF contexts.
 
     That shared construction path is important scientifically.  It means the
     compact priority metrics are derived from the *same* characterised
@@ -509,7 +510,7 @@ def build_process_contribution_bundle(
         for column_index in characterised_columns:
             characterised_any[column_index] = True
         for vector, metadata in rows:
-            if np.any(np.abs(vector) > 1e-12):
+            if np.any(np.abs(vector) > activity_tolerance):
                 matrix_rows.append(vector)
                 row_metadata.append(metadata)
 

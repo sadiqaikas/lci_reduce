@@ -5,20 +5,17 @@ from __future__ import annotations
 import hashlib
 import gc
 import json
-import statistics
 import time
-from array import array
 from dataclasses import dataclass, field
+from heapq import heappop, heappush
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterator, List, Optional, Sequence
 
 import numpy as np
 
-from . import __version__
 from .cf_resolution import CFResolutionManager
 from .contribution import build_sparse_contribution_details, exchange_flow_id, exchange_unit_name, flow_compartment
-from .ecospold1_reader import iter_ecospold_processes
 from .errors import DataFormatError
 from .archive_reader import index_archive, iter_source_entries, merge_unit_registries, parse_json_object
 from .lcia import (
@@ -42,9 +39,7 @@ from .models import (
 )
 from .sparse_cover import (
     add_column_contribution,
-    build_greedy_ladder_sparse,
     build_sparse_cover_matrix,
-    column_nonzero_mask,
 )
 
 
@@ -58,21 +53,21 @@ _BASE_COLUMNS = [
     "reference_unit",
     "occurrence_count",
     "characterised_occurrence_count",
-    "tau_entry_min",
-    "tau_entry_median",
-    "tau_entry_max",
+    "max_local_share",
+    "peak_process_id",
+    "peak_process_name",
+    "peak_method_id",
+    "peak_method_name",
+    "peak_category_id",
+    "peak_category_name",
+    "peak_cf_context_kind",
+    "peak_cf_context_id",
+    "peak_side",
+    "peak_tie_count",
+    "outside_peak_context_max",
 ]
 
 _METADATA_RECORD_SAMPLE_LIMIT = 100
-
-
-@dataclass
-class GreedyLadder:
-    order: List[int]
-    entry_thresholds: np.ndarray
-    lambda_after: np.ndarray
-    full: np.ndarray
-    active: np.ndarray
 
 
 @dataclass
@@ -81,10 +76,20 @@ class _FlowAggregate:
     reference_unit: str = ""
     occurrence_count: int = 0
     characterised_occurrence_count: int = 0
-    tau_entries: array = field(default_factory=lambda: array("d"))
-    loss_max_by_tau: Dict[float, float] = field(default_factory=dict)
-    eta_by_tau: Dict[float, float] = field(default_factory=dict)
-    eta_witness_by_tau: Dict[float, str] = field(default_factory=dict)
+    exposure_max: float = 0.0
+    peak_process_id: str = ""
+    peak_process_name: str = ""
+    peak_method_id: str = ""
+    peak_method_name: str = ""
+    peak_category_id: str = ""
+    peak_category_name: str = ""
+    peak_cf_context_kind: str = ""
+    peak_cf_context_id: str = ""
+    peak_side: str = ""
+    peak_tie_count: int = 0
+    outside_peak_context_max: float = 0.0
+    _near_peak_shares: list[tuple[float, tuple[str, str, str, str, str]]] = field(default_factory=list, repr=False)
+    _near_peak_contexts: set[tuple[str, str, str, str, str]] = field(default_factory=set, repr=False)
 
 
 class _BoundedRecordSink:
@@ -175,37 +180,6 @@ def _hash_path(path: str | None) -> str:
     return _hash_file(file_path)
 
 
-def _normalise_tau_values(values: Sequence[float]) -> List[float]:
-    if not values:
-        raise ValueError("At least one audit tau value is required")
-    normalised = sorted(float(value) for value in values)
-    seen: set[str] = set()
-    result: List[float] = []
-    for value in normalised:
-        if value <= 0 or value > 1:
-            raise ValueError("Audit tau values must be in (0, 1]")
-        key = format(value, ".15g")
-        if key in seen:
-            raise ValueError("Audit tau values must be unique")
-        seen.add(key)
-        result.append(value)
-    return result
-
-
-def _tau_suffix(tau: float) -> str:
-    return format(float(tau), ".15g").replace(".", "_")
-
-
-def _metric_columns(audit_tau_values: Sequence[float]) -> List[str]:
-    columns: List[str] = []
-    for tau in audit_tau_values:
-        suffix = _tau_suffix(tau)
-        columns.append(f"eta_{suffix}")
-        columns.append(f"eta_{suffix}_witness")
-        columns.append(f"loss_max_{suffix}")
-    return columns
-
-
 def _format_float(value: float | None) -> str:
     if value is None:
         return ""
@@ -239,6 +213,16 @@ def _display_label(name: str | None, object_id: str | None) -> str:
     if fallback:
         return fallback
     return "-"
+
+
+def _peak_context_key(aggregate: _FlowAggregate) -> tuple[str, str, str, str, str]:
+    return (
+        aggregate.peak_process_id,
+        aggregate.peak_method_id,
+        aggregate.peak_category_id,
+        aggregate.peak_cf_context_id,
+        aggregate.peak_side,
+    )
 
 
 def _archive_parse_warnings(archive: object | None) -> list[dict[str, str]]:
@@ -287,7 +271,7 @@ def _parse_warning_record(
         flow_name="",
         category_id="",
         category_name="",
-        message=f"Skipped malformed EcoSpold1 XML file in {input_role}: {source_file}. {message}",
+        message=f"Skipped malformed input file in {input_role}: {source_file}. {message}",
         source_file=source_file,
     )
 
@@ -306,115 +290,11 @@ def _raise_if_no_selected_categories(
     if input_parse_warnings:
         first_warning = input_parse_warnings[0]
         message += (
-            f" {len(input_parse_warnings)} input XML file(s) were skipped due to parse errors. "
+            f" {len(input_parse_warnings)} input file(s) were skipped due to parse errors. "
             f"First skipped file: {first_warning['source_file']}. "
             f"First error: {first_warning['message']}"
         )
     raise DataFormatError(message)
-
-
-def _eta_witness(
-    process_name: str | None,
-    process_id: str | None,
-    row_metadata: CoverageRowMetadata,
-    sign: str,
-) -> str:
-    process_label = _display_label(process_name, process_id)
-    category_label = _display_label(row_metadata.category_name, row_metadata.category_id)
-    if row_metadata.scenario_type == "exact":
-        return f"{process_label} | {category_label} | {sign}"
-    scenario_label = row_metadata.scenario_label or row_metadata.scenario_id or "scenario"
-    return f"{process_label} | {category_label} | {scenario_label} | {sign}"
-
-
-def build_greedy_ladder(
-    M: np.ndarray,
-    exchange_keys: Sequence[str] | None = None,
-    tol: float = 1e-12,
-) -> GreedyLadder:
-    array = np.asarray(M, dtype=float)
-    if array.ndim != 2:
-        raise ValueError("M must be 2D")
-    if not np.isfinite(array).all():
-        raise ValueError("M must be finite")
-    if (array < 0).any():
-        raise ValueError("Greedy ladders require non-negative contributions")
-    n_categories, n_exchanges = array.shape
-    keys = list(exchange_keys) if exchange_keys is not None else [f"{index:012d}" for index in range(n_exchanges)]
-    if len(keys) != n_exchanges:
-        raise ValueError("exchange_keys length must match number of exchanges")
-    entry_thresholds = np.full(n_exchanges, np.nan, dtype=float)
-    full = array.sum(axis=1)
-    active = full > tol
-    if n_categories == 0 or n_exchanges == 0 or not active.any():
-        return GreedyLadder(order=[], entry_thresholds=entry_thresholds, lambda_after=np.zeros(0), full=full, active=active)
-    weights = np.zeros(n_categories, dtype=float)
-    weights[active] = 1.0 / full[active]
-    selected = np.zeros(n_exchanges, dtype=bool)
-    retained = np.zeros(n_categories, dtype=float)
-    tie_order = np.lexsort((np.arange(n_exchanges), np.asarray(keys, dtype=object)))
-    tie_rank = np.empty(n_exchanges, dtype=int)
-    tie_rank[tie_order] = np.arange(n_exchanges)
-    order: List[int] = []
-    lambda_after: List[float] = []
-    while True:
-        remaining = np.maximum(full - retained, 0.0)
-        scores = (np.minimum(array, remaining[:, None]) * weights[:, None]).sum(axis=0)
-        scores[selected] = -np.inf
-        best_score = float(scores.max(initial=-np.inf))
-        if not np.isfinite(best_score) or best_score <= 0.0:
-            break
-        contenders = np.flatnonzero(~selected & np.isclose(scores, best_score, rtol=tol, atol=0.0))
-        if contenders.size == 0:
-            best_index = int(np.argmax(scores))
-        else:
-            best_index = int(contenders[np.argmin(tie_rank[contenders])])
-        coverage_before = np.ones(n_categories, dtype=float)
-        coverage_before[active] = np.clip(retained[active] / full[active], 0.0, 1.0)
-        entry_thresholds[best_index] = float(coverage_before[active].min()) if active.any() else 1.0
-        selected[best_index] = True
-        order.append(best_index)
-        retained += array[:, best_index]
-        coverage_after = np.ones(n_categories, dtype=float)
-        coverage_after[active] = np.clip(retained[active] / full[active], 0.0, 1.0)
-        lambda_after.append(float(coverage_after[active].min()) if active.any() else 1.0)
-    return GreedyLadder(
-        order=order,
-        entry_thresholds=entry_thresholds,
-        lambda_after=np.asarray(lambda_after, dtype=float),
-        full=full,
-        active=active,
-    )
-
-
-def prefix_length_for_tau(ladder: GreedyLadder, tau: float, tol: float = 1e-12) -> int:
-    if tau <= 0 or tau > 1:
-        raise ValueError("tau must be in (0, 1]")
-    if not ladder.order or not ladder.active.any():
-        return 0
-    for index, value in enumerate(ladder.lambda_after, start=1):
-        if float(value) + tol >= tau:
-            return index
-    return len(ladder.order)
-
-
-def single_flow_shortfall(tau: float, coverage_before_loss: float, loss: float) -> float:
-    return max(float(tau) - (float(coverage_before_loss) - float(loss)), 0.0)
-
-
-def _combine_entry_thresholds(
-    positive: np.ndarray,
-    negative: np.ndarray,
-    nonzero_mask: np.ndarray,
-) -> List[float | None]:
-    combined: List[float | None] = []
-    for index in range(nonzero_mask.size):
-        if not nonzero_mask[index]:
-            combined.append(None)
-            continue
-        values = [value for value in (positive[index], negative[index]) if np.isfinite(value)]
-        combined.append(float(min(values)) if values else None)
-    return combined
 
 
 def _selected_methods(categories: Sequence[ImpactCategory]) -> List[dict]:
@@ -447,16 +327,12 @@ def _ensure_flow_aggregate(
     *,
     fallback_unit: str,
     unit_registry: Dict[str, UnitInfo],
-    audit_tau_values: Sequence[float],
 ) -> _FlowAggregate:
     aggregate = aggregates.get(flow.flow_id)
     if aggregate is None:
         aggregate = _FlowAggregate(
             flow=flow,
             reference_unit=_flow_reference_unit(flow, unit_registry, fallback_unit),
-            loss_max_by_tau={tau: 0.0 for tau in audit_tau_values},
-            eta_by_tau={tau: 0.0 for tau in audit_tau_values},
-            eta_witness_by_tau={tau: "" for tau in audit_tau_values},
         )
         aggregates[flow.flow_id] = aggregate
     elif not aggregate.reference_unit and fallback_unit:
@@ -464,111 +340,145 @@ def _ensure_flow_aggregate(
     return aggregate
 
 
-def _update_flow_metrics_for_sign(
-    matrix: np.ndarray,
-    ladder: GreedyLadder,
-    flow_ids: Sequence[str],
-    row_metadata: Sequence[CoverageRowMetadata],
-    audit_tau_values: Sequence[float],
-    aggregates: Dict[str, _FlowAggregate],
-    tol: float,
+def _category_lookup(categories: Sequence[ImpactCategory]) -> Dict[str, ImpactCategory]:
+    return {category.category_id: category for category in categories}
+
+
+def _context_parts(
     *,
-    process_name: str,
     process_id: str,
+    process_name: str,
+    row_metadata: CoverageRowMetadata,
+    categories_by_id: Dict[str, ImpactCategory],
     sign: str,
+) -> tuple[tuple[str, str, str, str, str], tuple[str, str, str, str, str, str]]:
+    category = categories_by_id.get(row_metadata.category_id)
+    method_id = str((category.method_id if category is not None else "") or "")
+    method_name = str((category.method_name if category is not None else "") or "")
+    category_id = str(row_metadata.category_id or "")
+    category_name = str(row_metadata.category_name or category_id)
+    cf_context_kind = str(row_metadata.scenario_type or "exact")
+    cf_context_id = str(row_metadata.row_id or row_metadata.scenario_id or "exact")
+    context_key = (
+        process_id or "-",
+        method_id or "-",
+        category_id or "-",
+        cf_context_id or "-",
+        sign or "-",
+    )
+    context_names = (
+        _display_label(process_name, process_id),
+        _display_label(method_name, method_id),
+        _display_label(category_name, category_id),
+        cf_context_kind or "-",
+        cf_context_id or "-",
+        sign or "-",
+    )
+    return context_key, context_names
+
+
+def _update_peak_exposure(
+    aggregate: _FlowAggregate,
+    *,
+    exposure: float,
+    context_key: tuple[str, str, str, str, str],
+    context_names: tuple[str, str, str, str, str, str],
+    tol: float,
 ) -> None:
-    if not ladder.active.any() or not ladder.order:
+    if not np.isfinite(exposure) or exposure <= 0.0:
         return
-    retained = np.zeros(matrix.shape[0], dtype=float)
-    flow_contribs: Dict[str, np.ndarray] = {}
-    cursor = 0
-    for tau in audit_tau_values:
-        target = prefix_length_for_tau(ladder, tau, tol=tol)
-        while cursor < target:
-            local_index = ladder.order[cursor]
-            retained += matrix[:, local_index]
-            flow_id = flow_ids[local_index]
-            if flow_id not in flow_contribs:
-                flow_contribs[flow_id] = np.zeros(matrix.shape[0], dtype=float)
-            flow_contribs[flow_id] += matrix[:, local_index]
-            cursor += 1
-        coverage = np.ones(matrix.shape[0], dtype=float)
-        coverage[ladder.active] = retained[ladder.active] / ladder.full[ladder.active]
-        for flow_id, flow_vector in flow_contribs.items():
-            losses = np.zeros(matrix.shape[0], dtype=float)
-            losses[ladder.active] = flow_vector[ladder.active] / ladder.full[ladder.active]
-            loss_max = float(losses[ladder.active].max(initial=0.0))
-            if loss_max > aggregates[flow_id].loss_max_by_tau[tau]:
-                aggregates[flow_id].loss_max_by_tau[tau] = loss_max
-            shortfalls = np.maximum(tau - (coverage - losses), 0.0)
-            shortfall = float(shortfalls[ladder.active].max(initial=0.0))
-            if shortfall > aggregates[flow_id].eta_by_tau[tau]:
-                aggregates[flow_id].eta_by_tau[tau] = shortfall
-                active_indices = np.flatnonzero(ladder.active)
-                witness_index = int(active_indices[np.argmax(shortfalls[ladder.active])])
-                aggregates[flow_id].eta_witness_by_tau[tau] = _eta_witness(
-                    process_name,
-                    process_id,
-                    row_metadata[witness_index],
-                    sign,
-                )
+    current = aggregate.exposure_max
+    current_key = _peak_context_key(aggregate)
+    # Tolerance affects the near-tie count only, never the maximum or witness.
+    if (
+        not aggregate.peak_cf_context_id
+        or exposure > current
+        or (exposure == current and context_key < current_key)
+    ):
+        if aggregate.peak_cf_context_id and context_key != current_key:
+            aggregate.outside_peak_context_max = max(aggregate.outside_peak_context_max, current)
+        aggregate.exposure_max = float(exposure)
+        (
+            aggregate.peak_process_id,
+            aggregate.peak_method_id,
+            aggregate.peak_category_id,
+            aggregate.peak_cf_context_id,
+            aggregate.peak_side,
+        ) = context_key
+        (
+            aggregate.peak_process_name,
+            aggregate.peak_method_name,
+            aggregate.peak_category_name,
+            aggregate.peak_cf_context_kind,
+            _,
+            _,
+        ) = context_names
+    elif context_key != current_key:
+        aggregate.outside_peak_context_max = max(aggregate.outside_peak_context_max, float(exposure))
+
+    # Keep only distinct contexts within tolerance of the running maximum.
+    # Discarded contexts can never re-enter: the maximum only increases.
+    # A heap avoids rescanning all near ties every time the maximum rises.
+    while aggregate._near_peak_shares and aggregate.exposure_max - aggregate._near_peak_shares[0][0] > tol:
+        _, expired_key = heappop(aggregate._near_peak_shares)
+        aggregate._near_peak_contexts.remove(expired_key)
+    if aggregate.exposure_max - exposure <= tol and context_key not in aggregate._near_peak_contexts:
+        heappush(aggregate._near_peak_shares, (float(exposure), context_key))
+        aggregate._near_peak_contexts.add(context_key)
+    aggregate.peak_tie_count = len(aggregate._near_peak_contexts)
 
 
-def _update_flow_metrics_for_sign_sparse(
+def _update_flow_exposures_for_sign_sparse(
     model: Any,
-    ladder: GreedyLadder,
     flow_ids: Sequence[str],
-    audit_tau_values: Sequence[float],
     aggregates: Dict[str, _FlowAggregate],
     tol: float,
     *,
     process_name: str,
     process_id: str,
     sign: str,
+    categories_by_id: Dict[str, ImpactCategory],
 ) -> None:
-    if not ladder.active.any() or not ladder.order:
+    if not np.all(np.isfinite(model.full)):
+        raise DataFormatError("Priority context totals are non-finite; cannot calculate flow shares.")
+    if model.n_rows == 0 or model.n_cols == 0 or not model.active.any():
         return
-    retained = np.zeros(model.n_rows, dtype=float)
-    selected_columns_by_flow: Dict[str, List[int]] = {}
-    cursor = 0
-    active_indices = np.flatnonzero(ladder.active)
-    full_active = ladder.full[ladder.active]
-    for tau in audit_tau_values:
-        target = prefix_length_for_tau(ladder, tau, tol=tol)
-        while cursor < target:
-            local_index = ladder.order[cursor]
-            add_column_contribution(model, retained, local_index)
-            selected_columns_by_flow.setdefault(flow_ids[local_index], []).append(local_index)
-            cursor += 1
-        coverage_active = retained[ladder.active] / full_active
-        for flow_id, selected_columns in selected_columns_by_flow.items():
-            flow_vector = np.zeros(model.n_rows, dtype=float)
-            for local_index in selected_columns:
-                add_column_contribution(model, flow_vector, local_index)
-            flow_active = flow_vector[ladder.active] / full_active
-            loss_max = float(flow_active.max(initial=0.0))
-            if loss_max > aggregates[flow_id].loss_max_by_tau[tau]:
-                aggregates[flow_id].loss_max_by_tau[tau] = loss_max
-            shortfalls_active = np.maximum(tau - (coverage_active - flow_active), 0.0)
-            shortfall = float(shortfalls_active.max(initial=0.0))
-            if shortfall > aggregates[flow_id].eta_by_tau[tau]:
-                aggregates[flow_id].eta_by_tau[tau] = shortfall
-                witness_index = int(active_indices[np.argmax(shortfalls_active)])
-                aggregates[flow_id].eta_witness_by_tau[tau] = _eta_witness(
-                    process_name,
-                    process_id,
-                    model.row_metadata[witness_index],
-                    sign,
-                )
+    columns_by_flow: Dict[str, List[int]] = {}
+    for local_index, flow_id in enumerate(flow_ids):
+        if flow_id:
+            columns_by_flow.setdefault(flow_id, []).append(local_index)
+    active_indices = np.flatnonzero(model.active)
+    full_active = model.full[model.active]
+    for flow_id, columns in columns_by_flow.items():
+        aggregate = aggregates[flow_id]
+        flow_vector = np.zeros(model.n_rows, dtype=float)
+        for local_index in columns:
+            add_column_contribution(model, flow_vector, local_index)
+        exposure_active = flow_vector[model.active] / full_active
+        nonzero_positions = np.flatnonzero(exposure_active > 0.0)
+        for position in nonzero_positions:
+            row_index = int(active_indices[position])
+            context_key, context_names = _context_parts(
+                process_id=process_id,
+                process_name=process_name,
+                row_metadata=model.row_metadata[row_index],
+                categories_by_id=categories_by_id,
+                sign=sign,
+            )
+            _update_peak_exposure(
+                aggregate,
+                exposure=float(exposure_active[position]),
+                context_key=context_key,
+                context_names=context_names,
+                tol=tol,
+            )
 
 
 def _csv_row(
     aggregate: _FlowAggregate,
-    audit_tau_values: Sequence[float],
 ) -> dict:
-    tau_entries = aggregate.tau_entries
     compartment, subcompartment = flow_compartment(aggregate.flow)
-    row = {
+    return {
         "flow_id": aggregate.flow.flow_id,
         "flow_name": aggregate.flow.name,
         "compartment": compartment,
@@ -576,16 +486,19 @@ def _csv_row(
         "reference_unit": aggregate.reference_unit,
         "occurrence_count": aggregate.occurrence_count,
         "characterised_occurrence_count": aggregate.characterised_occurrence_count,
-        "tau_entry_min": _format_float(min(tau_entries) if tau_entries else None),
-        "tau_entry_median": _format_float(statistics.median(tau_entries) if tau_entries else None),
-        "tau_entry_max": _format_float(max(tau_entries) if tau_entries else None),
+        "max_local_share": _format_float(aggregate.exposure_max),
+        "peak_process_id": aggregate.peak_process_id,
+        "peak_process_name": aggregate.peak_process_name,
+        "peak_method_id": aggregate.peak_method_id,
+        "peak_method_name": aggregate.peak_method_name,
+        "peak_category_id": aggregate.peak_category_id,
+        "peak_category_name": aggregate.peak_category_name,
+        "peak_cf_context_kind": aggregate.peak_cf_context_kind,
+        "peak_cf_context_id": aggregate.peak_cf_context_id,
+        "peak_side": aggregate.peak_side,
+        "peak_tie_count": str(aggregate.peak_tie_count),
+        "outside_peak_context_max": _format_float(aggregate.outside_peak_context_max),
     }
-    for tau in audit_tau_values:
-        suffix = _tau_suffix(tau)
-        row[f"eta_{suffix}"] = _format_float(aggregate.eta_by_tau[tau])
-        row[f"eta_{suffix}_witness"] = aggregate.eta_witness_by_tau.get(tau, "") if aggregate.eta_by_tau[tau] > 0.0 else ""
-        row[f"loss_max_{suffix}"] = _format_float(aggregate.loss_max_by_tau[tau])
-    return row
 
 
 def _category_path_warning(
@@ -597,7 +510,7 @@ def _category_path_warning(
 ) -> WarningRecord | None:
     if diagnostics.n_unresolved_elementary_flows <= 0:
         return None
-    source_label = "JSON-LD category resolution" if source_format == "jsonld" else "source-format flow parsing"
+    source_label = "JSON-LD category resolution" if source_format == "jsonld" else "source parsing"
     return WarningRecord(
         severity="warning",
         object_type="database",
@@ -620,14 +533,27 @@ def _category_path_warning(
     )
 
 
-def create_flow_priority(
+@dataclass
+class PriorityAudit:
+    rows: list[dict]
+    metadata: dict
+
+
+def audit_flow_priority(
     config: FlowPriorityConfig,
     *,
     progress_callback: Optional[ProgressCallback] = None,
-) -> FlowPriorityResult:
-    audit_tau_values = _normalise_tau_values(config.audit_tau_values)
+    selected_category_ids: Optional[Sequence[str]] = None,
+    inventory_callback: Optional[Callable] = None,
+    context_callback: Optional[Callable] = None,
+    reject_duplicate_ids: bool = False,
+) -> PriorityAudit:
+    """Read-only priority assessment, shared with mapping-repair evaluation.
+
+    Callbacks see the original inventory and process-local signed sparse models.
+    This function never writes priority files or a database.
+    """
     output_dir = Path(config.output_dir)
-    output_dir.mkdir(parents=True, exist_ok=True)
     csv_path = output_dir / "lcia_flow_priority.csv"
     metadata_path = output_dir / "lcia_flow_priority_metadata.json"
     warnings = _BoundedRecordSink()
@@ -645,7 +571,8 @@ def create_flow_priority(
         current=current_step,
         total=total_steps,
     )
-    database_archive = index_archive(config.database, require_processes=True, require_flows=True)
+    database_archive = index_archive(config.database, require_processes=True, require_flows=True,
+                                     reject_duplicate_ids=reject_duplicate_ids)
     current_step += 1
     _emit_progress(
         progress_callback,
@@ -687,7 +614,7 @@ def create_flow_priority(
             config.methods,
             require_processes=False,
             require_flows=False,
-            ecospold_xml_error_policy="warn_skip",
+            reject_duplicate_ids=reject_duplicate_ids,
         )
         if config.methods
         else None
@@ -712,10 +639,7 @@ def create_flow_priority(
             (
                 "Step 2/6: Optional methods indexed."
                 if not method_parse_warnings
-                else (
-                    "Step 2/6: Optional methods indexed. "
-                    f"Skipped {len(method_parse_warnings)} malformed EcoSpold1 XML file(s) in the optional methods input."
-                )
+                else f"Step 2/6: Optional methods indexed with {len(method_parse_warnings)} parse warning(s)."
             )
             if methods_archive is not None
             else "Step 2/6: No external methods input provided."
@@ -740,6 +664,8 @@ def create_flow_priority(
         getattr(database_archive, "units", {}),
         getattr(methods_archive, "units", {}) if methods_archive is not None else {},
     )
+    if inventory_callback is not None:
+        inventory_callback(database_archive.flows, active_unit_registry)
     categories = collect_categories(
         archives,
         ambiguity_records=cf_ambiguities,
@@ -762,6 +688,12 @@ def create_flow_priority(
         total=total_steps,
     )
     selected_categories = list(select_lcia_categories(categories, config.method_selection))
+    if selected_category_ids is not None:
+        wanted = set(selected_category_ids)
+        selected_categories = [category for category in selected_categories if category.category_id in wanted]
+        if {category.category_id for category in selected_categories} != wanted:
+            raise DataFormatError("Priority metadata selects categories absent from the supplied LCIA source.")
+    categories_by_id = _category_lookup(selected_categories)
     empty_selected_categories = list(ensure_category_factor_quality(selected_categories, warnings))
     _raise_if_no_selected_categories(
         selected_categories=selected_categories,
@@ -789,16 +721,13 @@ def create_flow_priority(
     )
     last_progress_at = 0.0
     process_index = 0
-    if database_archive.source_format == "ecospold1":
-        process_iterable = iter_ecospold_processes(database_archive)
-    else:
-        process_lookup = {locator.path: locator for locator in database_archive.processes.values()}
-        process_iterable = (
-            (locator, parse_json_object(raw_bytes, rel_path))
-            for rel_path, raw_bytes in iter_source_entries(database_archive.resolved_source_path)
-            for locator in [process_lookup.get(rel_path)]
-            if locator is not None
-        )
+    process_lookup = {locator.path: locator for locator in database_archive.processes.values()}
+    process_iterable = (
+        (locator, parse_json_object(raw_bytes, rel_path))
+        for rel_path, raw_bytes in iter_source_entries(database_archive.resolved_source_path)
+        for locator in [process_lookup.get(rel_path)]
+        if locator is not None
+    )
     for locator, process_data in process_iterable:
         exchanges = list(process_data.get("exchanges") or [])
         sparse_details = build_sparse_contribution_details(
@@ -807,7 +736,7 @@ def create_flow_priority(
             categories=selected_categories,
             unit_registry=active_unit_registry,
             strict_units=config.strict_units,
-            tol=config.tolerance,
+            tol=0.0,
             allow_water_mass_volume_override=config.allow_water_mass_volume_override,
             process_data=process_data,
             warning_records=warnings,
@@ -819,25 +748,24 @@ def create_flow_priority(
             include_resolved_mask=False,
         )
         candidate_indices = list(sparse_details.candidate_indices)
-        exchange_keys = list(sparse_details.exchange_keys)
         positive_model = build_sparse_cover_matrix(
             sparse_details.rowsets,
             len(candidate_indices),
             positive=True,
-            tol=config.tolerance,
+            tol=0.0,
         )
         negative_model = build_sparse_cover_matrix(
             sparse_details.rowsets,
             len(candidate_indices),
             positive=False,
-            tol=config.tolerance,
+            tol=0.0,
         )
         flow_ids: List[str] = []
         characterised_mask = np.asarray(sparse_details.characterised_flags, dtype=bool)
-        nonzero_characterised = column_nonzero_mask(positive_model) | column_nonzero_mask(negative_model)
         for local_index, exchange_index in enumerate(candidate_indices):
             exchange = exchanges[exchange_index]
             flow_id = exchange_flow_id(exchange)
+            flow_ids.append(flow_id or "")
             if not flow_id:
                 continue
             flow = database_archive.flows[flow_id]
@@ -846,69 +774,38 @@ def create_flow_priority(
                 flow,
                 fallback_unit=exchange_unit_name(exchange) or "",
                 unit_registry=active_unit_registry,
-                audit_tau_values=audit_tau_values,
             )
             aggregate.occurrence_count += 1
             if characterised_mask[local_index]:
                 aggregate.characterised_occurrence_count += 1
-            flow_ids.append(flow_id)
 
-        positive_sparse_ladder = build_greedy_ladder_sparse(
+        _update_flow_exposures_for_sign_sparse(
             positive_model,
-            exchange_keys=exchange_keys,
-            tol=config.tolerance,
-        )
-        negative_sparse_ladder = build_greedy_ladder_sparse(
-            negative_model,
-            exchange_keys=exchange_keys,
-            tol=config.tolerance,
-        )
-        positive_ladder = GreedyLadder(
-            order=list(positive_sparse_ladder.order),
-            entry_thresholds=positive_sparse_ladder.entry_thresholds,
-            lambda_after=positive_sparse_ladder.lambda_after,
-            full=positive_sparse_ladder.full,
-            active=positive_sparse_ladder.active,
-        )
-        negative_ladder = GreedyLadder(
-            order=list(negative_sparse_ladder.order),
-            entry_thresholds=negative_sparse_ladder.entry_thresholds,
-            lambda_after=negative_sparse_ladder.lambda_after,
-            full=negative_sparse_ladder.full,
-            active=negative_sparse_ladder.active,
-        )
-        combined_entry = _combine_entry_thresholds(
-            positive_ladder.entry_thresholds,
-            negative_ladder.entry_thresholds,
-            nonzero_characterised,
-        )
-        for local_index, tau_entry in enumerate(combined_entry):
-            if tau_entry is None:
-                continue
-            flow_id = flow_ids[local_index]
-            flow_aggregates[flow_id].tau_entries.append(tau_entry)
-
-        _update_flow_metrics_for_sign_sparse(
-            positive_model,
-            positive_ladder,
             flow_ids,
-            audit_tau_values,
             flow_aggregates,
-            config.tolerance,
+            config.tie_tolerance,
             process_name=str(process_data.get("name") or locator.name),
             process_id=str(process_data.get("@id") or process_data.get("id") or locator.object_id),
             sign="+",
+            categories_by_id=categories_by_id,
         )
-        _update_flow_metrics_for_sign_sparse(
+
+        if context_callback is not None:
+            for sign, model in (("+", positive_model), ("-", negative_model)):
+                context_callback(
+                    model, flow_ids,
+                    str(process_data.get("@id") or process_data.get("id") or locator.object_id),
+                    str(process_data.get("name") or locator.name), sign, categories_by_id,
+                )
+        _update_flow_exposures_for_sign_sparse(
             negative_model,
-            negative_ladder,
             flow_ids,
-            audit_tau_values,
             flow_aggregates,
-            config.tolerance,
+            config.tie_tolerance,
             process_name=str(process_data.get("name") or locator.name),
             process_id=str(process_data.get("@id") or process_data.get("id") or locator.object_id),
             sign="-",
+            categories_by_id=categories_by_id,
         )
 
         process_index += 1
@@ -942,20 +839,18 @@ def create_flow_priority(
     _emit_progress(
         progress_callback,
         step="write_outputs",
-        message="Step 6/6: Writing flow-priority outputs...",
+        message="Step 6/6: Completing priority assessment...",
         current=current_step,
         total=total_steps,
     )
-    metric_columns = _metric_columns(audit_tau_values)
-    fieldnames = [*_BASE_COLUMNS, *metric_columns]
-    rows = (
-        _csv_row(flow_aggregates[flow_id], audit_tau_values)
+    fieldnames = list(_BASE_COLUMNS)
+    rows = [
+        _csv_row(flow_aggregates[flow_id])
         for flow_id in sorted(flow_aggregates)
-    )
-    write_manifest_csv(csv_path, rows, fieldnames)
+    ]
     metadata = {
         "file_type": "lcia_flow_priority",
-        "schema_version": 1,
+        "schema_version": 4,
         "source_format": database_archive.source_format,
         "database_name": database_archive.source_name,
         "database_version": None,
@@ -968,19 +863,18 @@ def create_flow_priority(
         "empty_selected_impact_categories": [
             impact_category_report(category).__dict__ for category in empty_selected_categories
         ],
-        "audit_tau_values": audit_tau_values,
         "unit_policy": "strict" if config.strict_units else "non_strict",
         "allow_water_mass_volume_override": config.allow_water_mass_volume_override,
         "cf_resolution_policy": {
-            "mode": "finite_scenario_rows",
-            "cf_ambiguity_policy": "finite_scenario_rows",
-            "scenario_limits": {
-                "max_scenario_rows_per_process": config.max_scenario_rows_per_process,
+            "mode": "finite_cf_contexts",
+            "cf_ambiguity_policy": "explicit_cf_context_variants",
+            "context_limits": {
+                "max_cf_contexts_per_process": config.max_scenario_rows_per_process,
                 "max_candidate_set_size": config.max_candidate_set_size,
             },
         },
-        "algorithm": "nested_greedy_lcia_flow_priority",
-        "algorithm_version": 1,
+        "algorithm": "lcia_context_exposure_flow_priority",
+        "algorithm_version": 3,
         "generated_at": datetime.now(timezone.utc).isoformat(),
         "csv_filename": csv_path.name,
         "csv_columns": fieldnames,
@@ -1002,26 +896,88 @@ def create_flow_priority(
             "full_cf_ambiguity_records": "not_written_by_priority_default",
             "full_cf_ambiguity_review": "use_explore-ambiguities_workflow",
         },
+        "context_schema": {
+            "definition": "An active LCIA context is one process, selected method, selected category, CF-resolution context, and contribution sign.",
+            "peak_context_csv_columns": [
+                "peak_process_id",
+                "peak_process_name",
+                "peak_method_id",
+                "peak_method_name",
+                "peak_category_id",
+                "peak_category_name",
+                "peak_cf_context_kind",
+                "peak_cf_context_id",
+                "peak_side",
+            ],
+            "peak_context_key_fields": [
+                "process_id",
+                "method_id",
+                "category_id",
+                "cf_context_id",
+                "sign",
+            ],
+            "cf_context_policy": (
+                "`exact` is used when characterisation is unambiguous. Finite or regionalised CF ambiguity "
+                "is represented as explicit alternative CF-context variants so no arbitrary CF candidate is selected. "
+                "The priority workflow sums contributions by flow within these contexts; it does not run tau-cover greedy selection."
+            ),
+            "cf_context_kind_values": ["exact", "finite_cf", "regional_cf"],
+            "cf_context_id_rule": (
+                "`peak_cf_context_id` is an opaque machine identifier for the resolved CF-resolution context "
+                "that attained the stored peak exposure. It is provided for exact witness linkage within the run "
+                "output and must not be parsed for scientific meaning."
+            ),
+            "active_context_tolerance": 0.0,
+            "active_context_rule": "A context q is active only when its sign-split total S_q is greater than zero.",
+            "contribution_activity_rule": "A flow exposure witness is recorded only when B_qf and S_q are both strictly greater than zero.",
+            "tolerance_kind": "share_ties_only",
+            "tie_tolerance": config.tie_tolerance,
+        },
+        "metric_definitions": {
+            "B_qf": "Sum of characterised non-negative sign-split contributions for all exchange occurrences of source flow f in active LCIA context q.",
+            "S_q": "Total characterised non-negative magnitude in the same active LCIA context q.",
+            "A_qf": "B_qf / S_q.",
+            "max_local_share": "max_q A_qf for the source flow; the witness attains this computed maximum, with lexicographic selection only for exactly equal shares.",
+            "peak_tie_count": "Number of distinct contexts within tie_tolerance of the final maximum; this tolerance does not affect the maximum or witness.",
+            "outside_peak_context_max": "Largest A_qf outside the stored peak context; tied maxima outside the stored peak are retained.",
+        },
         "cf_resolution_summary": resolution_manager.summary.__dict__,
         "notes": [
-            "eta is the single-flow certificate shortfall after overshoot margin is subtracted.",
-            "loss_max is the maximum raw retained-coverage loss caused by omitting one flow.",
-            "Group eta cannot be computed exactly by summing single-flow eta values.",
-            "Summed loss_max values provide a conservative upper bound for group-risk screening.",
+            "The priority CSV is a transfer-repair sidecar and is not a reduced database.",
+            "max_local_share is a local dependence share for the worst active LCIA context, not a database-wide total impact share.",
+            "A high max_local_share can come from a small niche context; this is intentional because transfer repair must catch context-local failures.",
+            "`peak_cf_context_kind` is the compact human-facing witness classification; `peak_cf_context_id` is an opaque audit key.",
+            "Grouped exposure cannot be computed exactly from the compact CSV alone; use the documented lower and upper screening bounds.",
+            "If a flow has no active non-zero LCIA context, max_local_share, peak_tie_count, and outside_peak_context_max remain zero and the peak context fields remain empty.",
+            "characterised_occurrence_count can still be positive when occurrences had matched CF evidence but all resulting sign-split contributions were zero.",
         ],
         "warnings": [warning.__dict__ for warning in warnings.sample],
         "cf_ambiguity_samples": [record.__dict__ for record in cf_ambiguities.sample],
     }
+    return PriorityAudit(rows=rows, metadata=metadata)
+
+
+def create_flow_priority(
+    config: FlowPriorityConfig,
+    *,
+    progress_callback: Optional[ProgressCallback] = None,
+) -> FlowPriorityResult:
+    audit = audit_flow_priority(config, progress_callback=progress_callback)
+    output_dir = Path(config.output_dir)
+    output_dir.mkdir(parents=True, exist_ok=True)
+    csv_path = output_dir / "lcia_flow_priority.csv"
+    metadata_path = output_dir / "lcia_flow_priority_metadata.json"
+    write_manifest_csv(csv_path, audit.rows, list(_BASE_COLUMNS))
+    metadata = audit.metadata
     metadata_path.write_text(json.dumps(metadata, indent=2, ensure_ascii=True), encoding="utf-8")
-    current_step += 1
     _emit_progress(
         progress_callback,
         step="write_outputs",
         message="Step 6/6: Flow-priority files ready.",
-        current=current_step,
-        total=total_steps,
-        process_current=process_total,
-        process_total=process_total,
+        current=6,
+        total=6,
+        process_current=metadata["n_processes_total"],
+        process_total=metadata["n_processes_total"],
     )
     return FlowPriorityResult(
         flow_priority_csv=str(csv_path),

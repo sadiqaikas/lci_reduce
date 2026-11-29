@@ -8,7 +8,6 @@ from typing import Iterator, Optional
 from zipfile import BadZipFile, ZipFile
 
 from .errors import DataFormatError, NativeArchiveConversionError
-from .ecospold1_reader import index_ecospold_archive, load_ecospold_archive
 from .lcia import (
     build_impact_category,
     build_method_category_lookup,
@@ -130,11 +129,8 @@ def _iter_source_entries(source: str) -> Iterator[tuple[str, bytes]]:
         except BadZipFile as exc:
             raise DataFormatError(f"Failed to open archive {source}: {exc}") from exc
         return
-    if path.suffix.lower() in {".xml", ".spold"}:
-        yield path.name, path.read_bytes()
-        return
     raise DataFormatError(
-        f"Unsupported input source: {source}. Supported inputs are JSON-LD folders, EcoSpold1 folders, .zip archives, .zolca archives, .xml files, and .spold files."
+        f"Unsupported input source: {source}. Supported inputs are JSON-LD folders, .zip archives, and .zolca archives."
     )
 
 
@@ -484,7 +480,7 @@ def read_json_object(source: str, rel_path: str) -> dict:
     return parse_json_object(read_source_bytes(source, rel_path), rel_path)
 
 
-def _build_archive_index(source: str) -> tuple[JsonLdArchiveIndex, list[str]]:
+def _build_archive_index(source: str, *, reject_duplicate_ids: bool = False) -> tuple[JsonLdArchiveIndex, list[str]]:
     processes: dict[str, DatasetLocator] = {}
     flow_entries: list[DatasetEntry] = []
     category_object_entries: list[DatasetEntry] = []
@@ -494,6 +490,7 @@ def _build_archive_index(source: str) -> tuple[JsonLdArchiveIndex, list[str]]:
     entry_paths: list[str] = []
     entry_names: list[str] = []
     path = Path(source)
+    identity_paths: dict[tuple[str, str], str] = {}
 
     for rel_path, raw_bytes in _iter_source_entries(source):
         entry_names.append(rel_path)
@@ -503,6 +500,13 @@ def _build_archive_index(source: str) -> tuple[JsonLdArchiveIndex, list[str]]:
         data = parse_json_object(raw_bytes, rel_path)
         object_type = detect_object_type(data, rel_path)
         object_id = extract_object_id(data) or rel_path
+        if reject_duplicate_ids and object_type in {"process", "flow", "category", "unit", "unit_group", "impact_method", "impact_category"}:
+            identity = (object_type, object_id)
+            if identity in identity_paths:
+                raise DataFormatError(
+                    f"Ambiguous duplicate {object_type} ID {object_id}: {identity_paths[identity]} and {rel_path}"
+                )
+            identity_paths[identity] = rel_path
         name = extract_name(data)
         # The archive index only needs parsed metadata for non-process objects.
         # Keeping the original raw JSON bytes here duplicates a large fraction
@@ -571,26 +575,19 @@ def index_archive(
     require_processes: bool = True,
     require_flows: bool = True,
     conversion_scope: str = "full",
-    ecospold_xml_error_policy: str = "fail",
+    reject_duplicate_ids: bool = False,
 ) -> JsonLdArchiveIndex:
-    index, entry_names = _build_archive_index(source)
+    index, entry_names = _build_archive_index(source, reject_duplicate_ids=reject_duplicate_ids)
     if not index.processes and not index.flows and not index.impact_categories:
         if _looks_like_native_openlca_archive(entry_names):
             try:
                 cached_jsonld_zip = get_cached_native_archive_jsonld(source, scope=conversion_scope)
-                index, _ = _build_archive_index(cached_jsonld_zip)
+                index, _ = _build_archive_index(cached_jsonld_zip, reject_duplicate_ids=reject_duplicate_ids)
                 index.source_path = source
                 index.source_name = Path(source).name
                 index.resolved_source_path = cached_jsonld_zip
             except NativeArchiveConversionError as exc:
                 raise DataFormatError(str(exc)) from exc
-        elif any(name.lower().endswith((".xml", ".spold")) for name in entry_names):
-            index = index_ecospold_archive(
-                source,
-                require_processes=require_processes,
-                require_flows=require_flows,
-                xml_error_policy=ecospold_xml_error_policy,
-            )
         elif not any(name.lower().endswith((".json", ".jsonld")) for name in entry_names):
             raise _no_jsonld_error(source, entry_names)
     if require_processes and not index.processes:
@@ -606,7 +603,6 @@ def load_archive(
     require_processes: bool = True,
     require_flows: bool = True,
     conversion_scope: str = "full",
-    ecospold_xml_error_policy: str = "fail",
 ) -> JsonLdArchive:
     entries, is_zip, entry_names = _load_json_entries(source)
     if not entries:
@@ -616,13 +612,6 @@ def load_archive(
                 entries, _, _ = _load_json_entries(cached_jsonld_zip)
             except NativeArchiveConversionError as exc:
                 raise DataFormatError(str(exc)) from exc
-        elif any(name.lower().endswith((".xml", ".spold")) for name in entry_names):
-            return load_ecospold_archive(
-                source,
-                require_processes=require_processes,
-                require_flows=require_flows,
-                xml_error_policy=ecospold_xml_error_policy,
-            )
         if not entries:
             raise _no_jsonld_error(source, entry_names)
     processes = {entry.object_id: entry for entry in entries if entry.object_type == "process"}

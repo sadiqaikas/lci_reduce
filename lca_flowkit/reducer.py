@@ -29,7 +29,7 @@ from .models import ReductionResult, WarningRecord, ensure_directory
 from .reporting import warnings_to_rows, write_csv, write_json
 from .scenarios import build_process_contribution_bundle
 from .utils import emit_progress
-from .writers import write_ecospold1_reduced_zip, write_jsonld_reduced_zip
+from .writers import write_jsonld_reduced_zip
 
 
 def _parse_warning_records(bundle_warnings: list[dict[str, str]]) -> list[WarningRecord]:
@@ -117,7 +117,6 @@ def reduce_database(
     warnings: list[WarningRecord] = _parse_warning_records(bundle.extra.get("parse_warnings", []))
 
     process_updates: dict[str, dict] = {}
-    process_keep_indices: dict[str, set[int]] = {}
     process_manifest_rows: list[dict[str, Any]] = []
     exchange_manifest_rows: list[dict[str, Any]] = []
     total_removed = 0
@@ -215,17 +214,11 @@ def reduce_database(
                 "n_active_negative_rows": verification["n_active_negative_rows"],
             }
         )
-        if bundle.source_format == "jsonld":
-            process_updates[process.source_path] = _reduced_jsonld_process(process.raw, keep_indices)
-        else:
-            process_keep_indices[process.source_path] = keep_indices
+        process_updates[process.source_path] = _reduced_jsonld_process(process.raw, keep_indices)
 
     emit_progress(progress, step="write", message="Writing reduced archive", current=3, total=4)
-    output_zip = output_root / ("reduced_database.zip" if bundle.source_format == "jsonld" else "reduced_ecospold1.zip")
-    if bundle.source_format == "jsonld":
-        written_zip = write_jsonld_reduced_zip(bundle, output_zip, process_updates)
-    else:
-        written_zip = write_ecospold1_reduced_zip(bundle, output_zip, process_keep_indices)
+    output_zip = output_root / "reduced_database.zip"
+    written_zip = write_jsonld_reduced_zip(bundle, output_zip, process_updates)
 
     metadata = {
         "database_path": database_path,
@@ -247,8 +240,7 @@ def reduce_database(
         "assumptions": [
             "Only elementary exchanges were eligible for removal.",
             "Technosphere, product, waste, provider-linked, and quantitative-reference exchanges were preserved.",
-            "Single-flow eta values are exact only for single-flow omission contexts.",
-            "Grouped-flow risk cannot be inferred exactly from compact single-flow eta values.",
+            "LCIA-critical priority exposure is a separate sidecar workflow and is not inferred from this reduction metadata.",
         ],
         "warnings": warnings_to_rows(warnings),
     }

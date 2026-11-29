@@ -15,7 +15,6 @@ from typing import Callable, Iterator, List, Optional, Sequence
 from .archive_reader import index_archive, iter_source_entries, merge_unit_registries, parse_json_object
 from .cf_resolution import CFResolutionManager
 from .contribution import build_sparse_contribution_details
-from .ecospold1_reader import iter_ecospold_processes
 from .errors import LciReduceError
 from .lcia import collect_categories, ensure_category_factor_quality, impact_category_report, resolve_lcia_archives, select_lcia_categories
 from .models import (
@@ -324,7 +323,6 @@ def explore_ambiguities(
                 config.methods,
                 require_processes=False,
                 require_flows=False,
-                ecospold_xml_error_policy="warn_skip",
             )
             if config.methods
             else None
@@ -384,16 +382,13 @@ def explore_ambiguities(
             process_current=0,
             process_total=process_scan_limit,
         )
-        if database_archive.source_format == "ecospold1":
-            process_iterable = iter_ecospold_processes(database_archive)
-        else:
-            process_lookup = {locator.path: locator for locator in database_archive.processes.values()}
-            process_iterable = (
-                (locator, parse_json_object(raw_bytes, rel_path))
-                for rel_path, raw_bytes in iter_source_entries(database_archive.resolved_source_path)
-                for locator in [process_lookup.get(rel_path)]
-                if locator is not None
-            )
+        process_lookup = {locator.path: locator for locator in database_archive.processes.values()}
+        process_iterable = (
+            (locator, parse_json_object(raw_bytes, rel_path))
+            for rel_path, raw_bytes in iter_source_entries(database_archive.resolved_source_path)
+            for locator in [process_lookup.get(rel_path)]
+            if locator is not None
+        )
 
         process_index = 0
         last_progress_at = 0.0

@@ -37,11 +37,9 @@ These functions should return structured Python objects or dictionaries. They mu
 
 ## Supported source formats
 
-Support the source families already supported by the current project:
+Support only the JSON-LD source family:
 
-* openLCA JSON-LD databases and LCIA method archives;
-* EcoSpold1 process exports;
-* EcoSpold1 impact-method exports.
+* openLCA JSON-LD databases and LCIA method archives.
 
 Parsing should be modular. Once parsed, internal objects should be format-neutral where practical.
 
@@ -55,19 +53,19 @@ Parsing should be modular. Once parsed, internal objects should be format-neutra
 * Different unit bases are unit-resolution cases, not regional ambiguity.
 * Duplicate CFs may be collapsed only when value and relevant metadata are equivalent.
 * Do not silently choose among ambiguous CFs.
-* Regional CF ambiguity should be represented explicitly in scenario rows.
+* Regional CF ambiguity should be represented explicitly as CF-context variants.
 * Preserve positive and negative sign splitting where required.
 * Explain tau-cover logic clearly in docstrings and comments.
-* Single-flow eta is exact for single-flow omission.
-* Grouped-flow eta is not generally equal to the sum of single-flow eta values.
-* Grouped-flow analysis must report conservative bounds unless a full contribution ledger is used.
+* Priority generation must not run greedy tau-cover.
+* Single-flow `exposure_max` is exact for the stored source flow.
+* Grouped-flow exposure must report conservative bounds unless the full context-by-flow matrix is used.
 
 ## Regional CF policy
 
 The package should not expose a switch for turning regional expansion off.
 
 If location-specific CFs are admissible for an exchange, represent that
-ambiguity explicitly in scenario rows. If the represented scenario set grows
+ambiguity explicitly as CF-context variants. If the represented context set grows
 too large, raise `ScenarioExpansionError` rather than choosing one regional CF
 implicitly.
 
@@ -82,7 +80,6 @@ Create controlled tests for:
 * real regional CF ambiguity;
 * scenario-expansion failure when regional rows exceed the configured limit;
 * uncharacterised flows;
-* malformed XML handling;
 * grouped-flow analyser bounds.
 
 Where useful, compare selected outputs against the existing `lci_reduce/` implementation. Any intentional difference must be documented.
@@ -134,11 +131,11 @@ contribution = exchange_amount * characterisation_factor * unit_conversion
 ```
 
 ```text
-eta_f = max shortfall caused by omitting one flow f from an already tau-covered row.
+B_qf = sum of sign-split characterised contributions for source flow f in LCIA context q.
 ```
 
 ```text
-Grouped eta is bounded conservatively because eta(f1 + f2) is not generally equal to eta(f1) + eta(f2).
+Grouped exposure is bounded conservatively because the compact CSV does not store the full context-by-flow matrix.
 ```
 
 Avoid comments that merely restate Python syntax. Prefer comments that explain why a decision is scientifically valid.

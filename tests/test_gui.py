@@ -24,18 +24,12 @@ def test_method_selection_fields_expose_help_text(qapp) -> None:
     window = MainWindow()
     assert window.selection_edit.text() == "all"
     assert window.priority_selection_edit.text() == "all"
-    assert window.ecospold_selection_edit.text() == "all"
-    assert window.ecospold_priority_selection_edit.text() == "all"
     assert window.diagnostic_selection_edit.text() == "all"
     assert window.selection_help_button.text() == "?"
     assert window.priority_selection_help_button.text() == "?"
-    assert window.ecospold_selection_help_button.text() == "?"
-    assert window.ecospold_priority_selection_help_button.text() == "?"
     assert window.diagnostic_selection_help_button.text() == "?"
     assert "family:<text>" in window.selection_edit.toolTip()
     assert "method:IPCC 2021" in window.priority_selection_edit.toolTip()
-    assert "family:<text>" in window.ecospold_selection_edit.toolTip()
-    assert "method:IPCC 2021" in window.ecospold_priority_selection_edit.toolTip()
     assert "family:<text>" in window.diagnostic_selection_edit.toolTip()
 
 
@@ -80,8 +74,6 @@ def test_greedy_exact_tab_defaults(qapp) -> None:
     assert window.diagnostic_process_edit.placeholderText() == "Exact process name or UUID"
     assert window.allow_water_mass_volume_override.isChecked() is False
     assert window.priority_allow_water_mass_volume_override.isChecked() is False
-    assert window.ecospold_allow_water_mass_volume_override.isChecked() is False
-    assert window.ecospold_priority_allow_water_mass_volume_override.isChecked() is False
     assert window.diagnostic_allow_water_mass_volume_override.isChecked() is False
 
 
@@ -92,33 +84,19 @@ def test_ambiguity_tab_defaults(qapp) -> None:
 
     assert "Explore ambiguities (JSON-LD)" not in tab_labels
     assert window.ambiguity_selection_edit.text() == "all"
+    assert window.priority_tolerance_edit.text() == "1e-12"
     assert window.ambiguity_tolerance_edit.text() == "1e-12"
     assert window.ambiguity_strict_units.isChecked() is True
     assert window.ambiguity_allow_water_mass_volume_override.isChecked() is False
     assert window.ambiguity_button is not None
 
 
-def test_ecospold_ambiguity_tab_defaults(qapp) -> None:
+def test_xml_spold_widgets_are_not_present(qapp) -> None:
     window = MainWindow()
     tab_widget = window.centralWidget().layout().itemAt(0).widget()
     tab_labels = [tab_widget.tabText(index) for index in range(tab_widget.count())]
 
-    assert "Explore ambiguities (EcoSpold1)" not in tab_labels
-    assert window.ecospold_ambiguity_selection_edit.text() == "all"
-    assert window.ecospold_ambiguity_tolerance_edit.text() == "1e-12"
-    assert window.ecospold_ambiguity_strict_units.isChecked() is True
-    assert window.ecospold_ambiguity_allow_water_mass_volume_override.isChecked() is False
-    assert window.ecospold_ambiguity_button is not None
-
-
-def test_ecospold_tabs_exist_with_expected_defaults(qapp) -> None:
-    window = MainWindow()
-    tab_widget = window.centralWidget().layout().itemAt(0).widget()
-    tab_labels = [tab_widget.tabText(index) for index in range(tab_widget.count())]
-
-    assert "EcoSpold reducer" not in tab_labels
-    assert "EcoSpold priority" not in tab_labels
+    assert all("XML" not in label for label in tab_labels)
+    assert all("SPOLD" not in label for label in tab_labels)
     assert "Greedy vs exact" not in tab_labels
     assert "Priority -> GLAD" in tab_labels
-    assert window.ecospold_tau_edit.text() == "0.95"
-    assert window.ecospold_priority_audit_tau_edit.text() == "0.95, 0.99"

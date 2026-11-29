@@ -393,12 +393,17 @@ class FlowPriorityConfig:
     methods: Optional[str]
     output_dir: str
     method_selection: str
-    audit_tau_values: List[float]
     strict_units: bool
     tolerance: float
     allow_water_mass_volume_override: bool = False
     max_scenario_rows_per_process: int = 300000
     max_candidate_set_size: int = 1000
+
+
+    @property
+    def tie_tolerance(self) -> float:
+        """Legacy tolerance field now controls share ties only, never activity."""
+        return self.tolerance
 
 
 @dataclass

@@ -12,7 +12,6 @@ from zipfile import ZIP_DEFLATED, ZipFile
 
 from .cf_resolution import CFResolutionManager
 from .contribution import exchange_flow_id
-from .ecospold1_reader import iter_ecospold_processes, write_reduced_ecospold_archive
 from .errors import DataFormatError
 from .archive_reader import index_archive, iter_source_entries, merge_unit_registries, parse_json_object
 from .lcia import collect_categories, ensure_category_factor_quality, resolve_lcia_archives, select_lcia_categories
@@ -454,7 +453,6 @@ def create_lite_database(
                 config.methods,
                 require_processes=False,
                 require_flows=False,
-                ecospold_xml_error_policy="warn_skip",
             )
             if config.methods
             else None
@@ -466,9 +464,7 @@ def create_lite_database(
         if methods_archive is not None:
             methods_parse_warnings = _archive_parse_warnings(methods_archive)
             if methods_parse_warnings:
-                methods_warning_suffix = (
-                    f" Skipped {len(methods_parse_warnings)} malformed EcoSpold1 XML file(s) in the optional methods input."
-                )
+                methods_warning_suffix = f" {len(methods_parse_warnings)} optional method parse warning(s)."
         _emit_progress(
             progress_callback,
             step="load_methods",
@@ -553,17 +549,24 @@ def create_lite_database(
             n_elementary_removed=0,
         )
 
-        if database_archive.source_format == "ecospold1":
-            reduced_results: dict[str, ProcessReductionResult] = {}
-            with debug_path.open("w", encoding="utf-8", buffering=1) as debug_file:
+        process_paths = {locator.path: locator for locator in database_archive.processes.values()}
+        with debug_path.open("w", encoding="utf-8", buffering=1) as debug_file:
+            with ZipFile(partial_output_zip, "w", compression=ZIP_DEFLATED) as output_archive:
                 last_progress_at = 0.0
                 process_index = 0
-                for process_locator, process_data in iter_ecospold_processes(database_archive):
+                for rel_path, raw_bytes in iter_source_entries(database_archive.resolved_source_path):
+                    process_locator = process_paths.get(rel_path)
+                    if process_locator is None:
+                        output_archive.writestr(rel_path, raw_bytes)
+                        continue
+
                     process_index += 1
                     process_started_at = time.monotonic()
+                    process_data = None
                     result = None
                     progress_process_name = process_locator.name or process_locator.object_id
                     try:
+                        process_data = parse_json_object(raw_bytes, rel_path)
                         result = reduce_process(
                             process_data=process_data,
                             flow_lookup=database_archive.flows,
@@ -582,8 +585,8 @@ def create_lite_database(
                             max_candidate_set_size=config.max_candidate_set_size,
                             return_payload="minimal",
                         )
-                        result.process_path = process_locator.path
-                        reduced_results[process_locator.path] = result
+                        result.process_path = rel_path
+                        output_archive.writestr(rel_path, _serialise_json(result.reduced_process))
                         runtime_seconds = time.monotonic() - process_started_at
                         _write_debug_line(
                             debug_file,
@@ -624,6 +627,7 @@ def create_lite_database(
                                 ),
                             )
                             raise
+                        output_archive.writestr(rel_path, raw_bytes)
                         summary.add_error(
                             n_total_exchanges_before=n_total_before,
                             n_total_exchanges_after=n_total_before,
@@ -645,9 +649,12 @@ def create_lite_database(
                             ),
                         )
                     finally:
+                        if process_index == process_total or process_index % _FLUSH_EVERY_PROCESSES == 0:
+                            _flush_output_archive(output_archive)
                         if process_index % _GC_EVERY_PROCESSES == 0:
                             gc.collect()
                         result = None
+                        process_data = None
 
                     now = time.monotonic()
                     if process_index == 1 or process_index == process_total or now - last_progress_at >= 0.15:
@@ -685,157 +692,7 @@ def create_lite_database(
                         n_elementary_before=summary.n_elementary_before,
                         n_elementary_removed=summary.n_elementary_removed,
                     )
-                write_reduced_ecospold_archive(
-                    config.database,
-                    partial_output_zip,
-                    reduced_results,
-                    process_source_map=database_archive.extra.get("process_source_map", {}),
-                )
-        else:
-            process_paths = {locator.path: locator for locator in database_archive.processes.values()}
-            with debug_path.open("w", encoding="utf-8", buffering=1) as debug_file:
-                with ZipFile(partial_output_zip, "w", compression=ZIP_DEFLATED) as output_archive:
-                    last_progress_at = 0.0
-                    process_index = 0
-                    for rel_path, raw_bytes in iter_source_entries(database_archive.resolved_source_path):
-                        process_locator = process_paths.get(rel_path)
-                        if process_locator is None:
-                            output_archive.writestr(rel_path, raw_bytes)
-                            continue
-
-                        process_index += 1
-                        process_started_at = time.monotonic()
-                        process_data = None
-                        result = None
-                        progress_process_name = process_locator.name or process_locator.object_id
-                        try:
-                            process_data = parse_json_object(raw_bytes, rel_path)
-                            result = reduce_process(
-                                process_data=process_data,
-                                flow_lookup=database_archive.flows,
-                                categories=selected_categories,
-                                unit_registry=active_unit_registry,
-                                tau=config.tau,
-                                uncharacterised_policy=config.uncharacterised_policy,
-                                strict_units=config.strict_units,
-                                tol=config.tolerance,
-                                database_name=database_archive.source_name,
-                                allow_water_mass_volume_override=config.allow_water_mass_volume_override,
-                                diagnostic_file="run_summary.json",
-                                resolution_manager=resolution_manager,
-                                ambiguity_records=cf_ambiguities,
-                                max_scenario_rows_per_process=config.max_scenario_rows_per_process,
-                                max_candidate_set_size=config.max_candidate_set_size,
-                                return_payload="minimal",
-                            )
-                            result.process_path = rel_path
-                            output_archive.writestr(rel_path, _serialise_json(result.reduced_process))
-                            runtime_seconds = time.monotonic() - process_started_at
-                            _write_debug_line(
-                                debug_file,
-                                _success_debug_record(
-                                    process_index=process_index,
-                                    result=result,
-                                    runtime_seconds=runtime_seconds,
-                                ),
-                            )
-                            summary.add_success(result)
-                            progress_process_name = result.process_name or result.process_id or progress_process_name
-                        except Exception as exc:
-                            runtime_seconds = time.monotonic() - process_started_at
-                            fallback_id = process_locator.object_id or ""
-                            fallback_name = process_locator.name or ""
-                            process_id, process_name = _process_identity(process_data, fallback_id, fallback_name)
-                            progress_process_name = process_name or process_id or progress_process_name
-                            n_total_before, n_elementary_before = _process_basic_counts(process_data, database_archive.flows)
-                            if config.fail_fast:
-                                summary.add_error(
-                                    n_total_exchanges_before=n_total_before,
-                                    n_total_exchanges_after=None,
-                                    n_elementary_before=n_elementary_before,
-                                    n_elementary_after=None,
-                                )
-                                _write_debug_line(
-                                    debug_file,
-                                    _error_debug_record(
-                                        process_index=process_index,
-                                        process_id=process_id,
-                                        process_name=process_name,
-                                        runtime_seconds=runtime_seconds,
-                                        n_total_exchanges_before=n_total_before,
-                                        n_total_exchanges_after=None,
-                                        n_elementary_before=n_elementary_before,
-                                        n_elementary_after=None,
-                                        exc=exc,
-                                    ),
-                                )
-                                raise
-                            output_archive.writestr(rel_path, raw_bytes)
-                            summary.add_error(
-                                n_total_exchanges_before=n_total_before,
-                                n_total_exchanges_after=n_total_before,
-                                n_elementary_before=n_elementary_before,
-                                n_elementary_after=n_elementary_before,
-                            )
-                            _write_debug_line(
-                                debug_file,
-                                _error_debug_record(
-                                    process_index=process_index,
-                                    process_id=process_id,
-                                    process_name=process_name,
-                                    runtime_seconds=runtime_seconds,
-                                    n_total_exchanges_before=n_total_before,
-                                    n_total_exchanges_after=n_total_before,
-                                    n_elementary_before=n_elementary_before,
-                                    n_elementary_after=n_elementary_before,
-                                    exc=exc,
-                                ),
-                            )
-                        finally:
-                            if process_index == process_total or process_index % _FLUSH_EVERY_PROCESSES == 0:
-                                _flush_output_archive(output_archive)
-                            if process_index % _GC_EVERY_PROCESSES == 0:
-                                gc.collect()
-                            result = None
-                            process_data = None
-
-                        now = time.monotonic()
-                        if process_index == 1 or process_index == process_total or now - last_progress_at >= 0.15:
-                            last_progress_at = now
-                            _emit_progress(
-                                progress_callback,
-                                step="reduce_processes",
-                                message=_process_progress_message(
-                                    process_index=process_index,
-                                    process_total=process_total,
-                                    process_name=progress_process_name,
-                                    tau=config.tau,
-                                    summary=summary,
-                                ),
-                                current=current_step,
-                                total=total_steps,
-                                process_current=process_index,
-                                process_total=process_total,
-                                process_name=progress_process_name,
-                                tau=config.tau,
-                                n_elementary_before=summary.n_elementary_before,
-                                n_elementary_removed=summary.n_elementary_removed,
-                            )
-
-                    if methods_archive is not None and not internal_lcia_methods_ignored:
-                        _emit_progress(
-                            progress_callback,
-                            step="reduce_processes",
-                            message="Step 5/8: Finalising reduced database archive...",
-                            current=current_step,
-                            total=total_steps,
-                            process_current=process_total,
-                            process_total=process_total,
-                            tau=config.tau,
-                            n_elementary_before=summary.n_elementary_before,
-                            n_elementary_removed=summary.n_elementary_removed,
-                        )
-                    _flush_output_archive(output_archive)
+                _flush_output_archive(output_archive)
 
         current_step += 1
         _emit_progress(

@@ -26,6 +26,10 @@ from .priority_analyser import (
 )
 from .priority_glad import format_priority_glad_report, write_priority_glad_outputs
 
+DEFAULT_PRIORITY_TOLERANCE = 1e-12
+DEFAULT_AMBIGUITY_TOLERANCE = 1e-12
+DEFAULT_REDUCTION_TOLERANCE = 1e-12
+
 
 CLI_GUIDE_SECTIONS = [
     {
@@ -79,19 +83,22 @@ CLI_GUIDE_SECTIONS = [
             "  --methods /path/to/methods.zip \\\n"
             "  --output /path/to/out_dir \\\n"
             "  --method-selection all \\\n"
-            "  --audit-tau 0.95 0.99 \\\n"
             "  --strict-units true"
         ),
         "notes": [
             "Expected outputs are `lcia_flow_priority.csv` and `lcia_flow_priority_metadata.json`.",
-            "The CSV is a compact screening file: `eta` is exact for single-flow omission, while grouped flow analysis needs conservative bounds unless a future ledger mode is used.",
-            "Use audit tau values such as `0.95 0.99` to emit multiple `eta_<tau>` and `loss_max_<tau>` column pairs in one file.",
+            "The CSV is a compact screening file: `max_local_share` is the largest share of one active LCIA context attributable to the source flow.",
+            (
+                f"`--tie-tolerance` controls share ties only; contributions are not thresholded; "
+                f"the priority default is {DEFAULT_PRIORITY_TOLERANCE:g}."
+            ),
+            "Grouped flow exposure needs the documented compact bounds unless the full context-by-flow matrix is available.",
         ],
     },
     {
         "title": "4. Explore LCIA Ambiguities",
         "summary": (
-            "Scan JSON-LD or EcoSpold1 inputs and selected LCIA methods for ambiguity records without creating a reduced database. "
+            "Scan JSON-LD inputs and selected LCIA methods for ambiguity records without creating a reduced database. "
             "This is the dedicated workflow for critical ambiguity review."
         ),
         "command": (
@@ -105,7 +112,10 @@ CLI_GUIDE_SECTIONS = [
         "notes": [
             "Expected outputs are `cf_ambiguities.csv` and `cf_ambiguities_metadata.json`.",
             "The explorer reuses the same CF resolution logic as reduction, but it does not write a lite database and it keeps scanning after unresolved ambiguity.",
-            "Use the JSON-LD tab for JSON-LD archives and the EcoSpold1 tab for EcoSpold1 folders, XML files, or archives.",
+            (
+                f"`--tolerance` is an absolute characterised-magnitude cutoff used while constructing explicit CF contexts; "
+                f"the ambiguity default is {DEFAULT_AMBIGUITY_TOLERANCE:g}."
+            ),
             "Use it when you want to inspect whether ambiguity is real, duplicated, method-mixed, or only an artefact of incomplete metadata.",
         ],
     },
@@ -119,7 +129,6 @@ CLI_GUIDE_SECTIONS = [
             "lci_reduce analyse-priority \\\n"
             "  --priority-csv /path/to/lcia_flow_priority.csv \\\n"
             "  --metadata-json /path/to/lcia_flow_priority_metadata.json \\\n"
-            "  --audit-tau 0.95 \\\n"
             "  --top-n 20 \\\n"
             "  --select-flow-id flow-1,flow-2 \\\n"
             "  --select-flow-name \"Sulfur dioxide\" \\\n"
@@ -128,11 +137,11 @@ CLI_GUIDE_SECTIONS = [
             "  --output-summary-json /path/to/priority_analysis_summary.json"
         ),
         "notes": [
-            "The analyser validates the CSV schema and detects available audit tau column pairs before doing any ranking.",
+            "The analyser validates the exposure CSV schema before doing any ranking.",
             (
                 "For grouped selected flows it reports a compact-screen bound only: "
-                "the lower bound is `max eta`, and the upper bound uses one selected flow's observed `eta` "
-                "plus `loss_max` for the remaining selected flows, capped at tau."
+                "the lower bound adds flows known to peak in the same stored context, and the upper bound "
+                "uses outside-peak maxima plus the largest shared peak uplift."
             ),
             "If a flow name contains commas, prefer repeating `--select-flow-name` instead of packing several names into one comma-separated argument.",
         ],
@@ -185,6 +194,16 @@ def _positive_int_arg(value: str) -> int:
     return parsed
 
 
+def _positive_float_arg(value: str) -> float:
+    try:
+        parsed = float(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError("Expected a positive number") from exc
+    if parsed <= 0.0:
+        raise argparse.ArgumentTypeError("Expected a positive number")
+    return parsed
+
+
 def _stderr_progress(update: Any) -> None:
     process = ""
     if update.process_current is not None and update.process_total is not None:
@@ -226,7 +245,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     create_parser.add_argument("--strict-units", default=True, type=_bool_arg)
     create_parser.add_argument("--allow-water-mass-volume-override", default=False, type=_bool_arg)
-    create_parser.add_argument("--tolerance", default=1e-12, type=float)
+    create_parser.add_argument("--tolerance", default=DEFAULT_REDUCTION_TOLERANCE, type=_positive_float_arg)
     create_parser.add_argument("--max-scenario-rows-per-process", default=300000, type=_positive_int_arg)
     create_parser.add_argument("--max-candidate-set-size", default=500, type=_positive_int_arg)
     create_parser.add_argument("--fail-fast", default=True, type=_bool_arg)
@@ -239,17 +258,25 @@ def build_parser() -> argparse.ArgumentParser:
     priority_parser.add_argument("--methods")
     priority_parser.add_argument("--output", required=True)
     priority_parser.add_argument("--method-selection", required=True)
-    priority_parser.add_argument("--audit-tau", nargs="+", default=[0.95, 0.99], type=float)
     priority_parser.add_argument("--strict-units", default=True, type=_bool_arg)
     priority_parser.add_argument("--allow-water-mass-volume-override", default=False, type=_bool_arg)
-    priority_parser.add_argument("--tolerance", default=1e-12, type=float)
+    priority_parser.add_argument(
+        "--tie-tolerance", "--tolerance",
+        dest="tolerance",
+        default=DEFAULT_PRIORITY_TOLERANCE,
+        type=_positive_float_arg,
+        help=(
+            "Dimensionless share tie tolerance only; no contribution cutoff (--tolerance is a legacy alias) "
+            f"(default: {DEFAULT_PRIORITY_TOLERANCE:g})."
+        ),
+    )
     priority_parser.add_argument("--max-scenario-rows-per-process", default=300000, type=_positive_int_arg)
     priority_parser.add_argument("--max-candidate-set-size", default=500, type=_positive_int_arg)
     priority_parser.add_argument("--verbose", action="store_true", help="Print priority audit progress to stderr.")
 
     ambiguity_parser = subparsers.add_parser(
         "explore-ambiguities",
-        help="Scan LCIA ambiguities from JSON-LD or EcoSpold1 inputs without creating a reduced database.",
+        help="Scan LCIA ambiguities from JSON-LD inputs without creating a reduced database.",
     )
     ambiguity_parser.add_argument("--database", required=True)
     ambiguity_parser.add_argument("--methods")
@@ -257,7 +284,15 @@ def build_parser() -> argparse.ArgumentParser:
     ambiguity_parser.add_argument("--method-selection", required=True)
     ambiguity_parser.add_argument("--strict-units", default=True, type=_bool_arg)
     ambiguity_parser.add_argument("--allow-water-mass-volume-override", default=False, type=_bool_arg)
-    ambiguity_parser.add_argument("--tolerance", default=1e-12, type=float)
+    ambiguity_parser.add_argument(
+        "--tolerance",
+        default=DEFAULT_AMBIGUITY_TOLERANCE,
+        type=_positive_float_arg,
+        help=(
+            "Absolute characterised-magnitude cutoff used while building explicit CF contexts "
+            f"(default: {DEFAULT_AMBIGUITY_TOLERANCE:g})."
+        ),
+    )
 
     analyse_priority_parser = subparsers.add_parser(
         "analyse-priority",
@@ -265,12 +300,6 @@ def build_parser() -> argparse.ArgumentParser:
     )
     analyse_priority_parser.add_argument("--priority-csv", required=True)
     analyse_priority_parser.add_argument("--metadata-json")
-    analyse_priority_parser.add_argument(
-        "--audit-tau",
-        type=float,
-        default=None,
-        help="Audit tau to analyse. Defaults to 0.95 if present, otherwise the first detected tau pair.",
-    )
     analyse_priority_parser.add_argument("--top-n", type=_positive_int_arg, default=20)
     analyse_priority_parser.add_argument("--select-flow-id", action="append")
     analyse_priority_parser.add_argument("--select-flow-name", action="append")
@@ -283,13 +312,22 @@ def build_parser() -> argparse.ArgumentParser:
     )
     match_priority_glad_parser.add_argument("--priority-csv", required=True)
     match_priority_glad_parser.add_argument("--metadata-json")
-    match_priority_glad_parser.add_argument(
-        "--audit-tau",
-        type=float,
-        default=None,
-        help="Audit tau to analyse. Defaults to 0.95 if present, otherwise the first detected tau pair.",
-    )
     match_priority_glad_parser.add_argument("--output", required=True)
+
+    repair_parser = subparsers.add_parser(
+        "evaluate-repair", help="Evaluate simulated mapping repair against original LCIA contexts (read-only).")
+    repair_parser.add_argument("--database", required=True)
+    repair_parser.add_argument("--priority-csv", required=True)
+    repair_parser.add_argument("--metadata-json", required=True)
+    repair_parser.add_argument("--methods", help="Original external LCIA ZIP or folder, if required by metadata.")
+    repair_parser.add_argument("--output", required=True)
+    repair_parser.add_argument("--mode", required=True, choices=("selected", "full_inventory"),
+                               help="full_inventory repairs all occurring elementary flows (occurrence_count > 0), including uncharacterised and zero-share flows; unused definitions are reported separately.")
+    repair_parser.add_argument("--flow-id", action="append", default=[])
+    repair_parser.add_argument("--flow-ids-file", help="One source ID per line, or CSV with a flow_id column.")
+    repair_parser.add_argument("--thresholds", default="0.90,0.95,0.99", help="Comma-separated coverage fractions in (0,1].")
+    repair_parser.add_argument("--no-plots", action="store_true")
+    repair_parser.add_argument("--verbose", action="store_true")
     return parser
 
 
@@ -306,7 +344,6 @@ def inspect_command(database: str, methods: Optional[str]) -> dict:
             require_processes=False,
             require_flows=False,
             conversion_scope="inspect",
-            ecospold_xml_error_policy="warn_skip",
         )
         if methods
         else None
@@ -378,13 +415,13 @@ def priority_command(
     methods: Optional[str],
     output: str,
     method_selection: str,
-    audit_tau: list[float],
     strict_units: bool,
-    tolerance: float,
+    tolerance: float = DEFAULT_PRIORITY_TOLERANCE,
     allow_water_mass_volume_override: bool = False,
     max_scenario_rows_per_process: int = 300000,
     max_candidate_set_size: int = 1000,
     *,
+    tie_tolerance: float | None = None,
     progress_callback: Optional[ProgressCallback] = None,
 ):
     config = FlowPriorityConfig(
@@ -392,9 +429,8 @@ def priority_command(
         methods=methods,
         output_dir=output,
         method_selection=method_selection,
-        audit_tau_values=list(audit_tau),
         strict_units=strict_units,
-        tolerance=tolerance,
+        tolerance=tolerance if tie_tolerance is None else tie_tolerance,
         allow_water_mass_volume_override=allow_water_mass_volume_override,
         max_scenario_rows_per_process=max_scenario_rows_per_process,
         max_candidate_set_size=max_candidate_set_size,
@@ -430,7 +466,6 @@ def explore_ambiguities_command(
 def analyse_priority_command(
     priority_csv: str,
     metadata_json: Optional[str] = None,
-    audit_tau: float | None = None,
     top_n: int = 20,
     select_flow_id: Sequence[str] | None = None,
     select_flow_name: Sequence[str] | None = None,
@@ -438,7 +473,6 @@ def analyse_priority_command(
     output_ranked_csv: Optional[str] = None,
 ) -> dict[str, Any]:
     dataset = load_priority_dataset(priority_csv, metadata_json)
-    pair = dataset.get_tau_pair(audit_tau)
     flow_id_items = parse_repeated_option_items(select_flow_id)
     flow_name_items = parse_repeated_option_items(select_flow_name)
 
@@ -452,14 +486,13 @@ def analyse_priority_command(
 
     summary = build_priority_summary(
         dataset,
-        pair,
         top_n=top_n,
         selected_rows=selected_rows,
         selection_match=selection_match,
     )
 
     if output_ranked_csv:
-        write_ranked_csv(output_ranked_csv, dataset.rows, pair)
+        write_ranked_csv(output_ranked_csv, dataset.rows)
     if output_summary_json:
         write_summary_json(output_summary_json, summary)
     return summary
@@ -469,13 +502,11 @@ def match_priority_glad_command(
     priority_csv: str,
     output: str,
     metadata_json: Optional[str] = None,
-    audit_tau: float | None = None,
 ):
     return write_priority_glad_outputs(
         priority_csv=priority_csv,
         output_dir=output,
         metadata_json=metadata_json,
-        audit_tau=audit_tau,
     )
 
 
@@ -504,48 +535,38 @@ def _combine_selection_results(*results: SelectionMatchResult) -> SelectionMatch
 
 def format_analyse_priority_report(summary: dict[str, Any]) -> str:
     overview = summary["overview"]
-    selected_tau = summary["selected_audit_tau"]
-    selected_columns = summary["selected_columns"]
     lines = [
         "Priority File Analyser",
         f"Priority CSV: {summary['priority_csv']}",
         f"Metadata JSON: {summary.get('metadata_json') or '-'}",
-        (
-            "Schema validation: ok | detected tau values: "
-            + ", ".join(format(float(value), ".15g") for value in summary["schema_validation"]["detected_tau_values"])
-        ),
-        f"Selected tau: {format(float(selected_tau), '.15g')} "
-        f"({selected_columns['eta_column']} / {selected_columns['loss_max_column']})",
+        "Schema validation: ok | exposure schema",
         "",
         "Overview",
         f"  total flows: {overview['total_flows']}",
         f"  characterised flows: {overview['characterised_flows']}",
         f"  partly characterised flows: {overview['partly_characterised_flows']}",
         f"  uncharacterised flows: {overview['uncharacterised_flows']}",
+        f"  exposed flows: {overview['exposed_flows']}",
+        f"  max exposure: {_format_metric(overview['max_exposure'])}",
+        f"  tied peak flows: {overview['tied_peak_flows']}",
     ]
-    for token, metrics in sorted(overview["tau_metrics"].items(), key=lambda item: item[1]["tau"]):
-        tau_text = format(float(metrics["tau"]), ".15g")
-        lines.append(
-            f"  tau {tau_text}: eta>0 flows={metrics['eta_positive_count']} | "
-            f"loss_max>0 flows={metrics['loss_positive_count']}"
-        )
 
     lines.extend(
         [
             "",
-            f"Top {summary['top_n']} By Eta",
+            f"Top {summary['top_n']} By Exposure",
         ]
     )
-    for row in summary["top_by_eta"]:
+    for row in summary["top_by_exposure"]:
         lines.append(_format_ranked_row(row))
 
     lines.extend(
         [
             "",
-            f"Top {summary['top_n']} By Loss Max",
+            f"Top {summary['top_n']} By Outside-Peak Exposure",
         ]
     )
-    for row in summary["top_by_loss_max"]:
+    for row in summary["top_by_outside_peak"]:
         lines.append(_format_ranked_row(row))
 
     selection_match = summary.get("selection_match")
@@ -576,12 +597,10 @@ def format_analyse_priority_report(summary: dict[str, Any]) -> str:
         lines.extend(
             [
                 "",
-                "Compact-Screen Group Bound",
-                "  rule: upper bound uses one selected flow's eta plus loss_max for the remaining selected flows, capped at tau",
-                f"  lower bound: {_format_metric(selected_analysis['lower_bound_eta'])}",
-                f"  upper bound: {_format_metric(selected_analysis['upper_bound_eta'])}",
-                f"  sum loss_max: {_format_metric(selected_analysis['sum_loss_max'])}",
-                f"  capped at tau: {'yes' if selected_analysis['capped_at_tau'] else 'no'}",
+                "Compact-Screen Group Exposure Bound",
+                "  rule: lower bound adds shared stored peaks; upper bound adds outside-peak maxima plus largest shared peak uplift",
+                f"  lower bound: {_format_metric(selected_analysis['lower_bound_exposure'])}",
+                f"  upper bound: {_format_metric(selected_analysis['upper_bound_exposure'])}",
                 f"  interval: {selected_analysis['interval']}",
             ]
         )
@@ -600,8 +619,9 @@ def _format_ranked_row(row: dict[str, Any], *, include_rank: bool = True) -> str
     prefix = f"  {row['rank']:>2}. " if include_rank and row.get("rank") not in ("", None) else "  - "
     return (
         f"{prefix}{row['flow_id']} | {row['flow_name']} | "
-        f"eta={_format_metric(row['eta_tau'])} | loss_max={_format_metric(row['loss_max_tau'])} | "
-        f"tau_entry_min={_format_metric(row['tau_entry_min'])} | cf_status={row['cf_status']}"
+        f"exposure={_format_metric(row['max_local_share'])} | "
+        f"outside_peak={_format_metric(row['outside_peak_context_max'])} | "
+        f"peak_ties={row['peak_tie_count']} | cf_status={row['cf_status']}"
     )
 
 
@@ -644,7 +664,6 @@ def main(argv: Optional[list[str]] = None) -> int:
                 methods=args.methods,
                 output=args.output,
                 method_selection=args.method_selection,
-                audit_tau=args.audit_tau,
                 strict_units=args.strict_units,
                 tolerance=args.tolerance,
                 allow_water_mass_volume_override=args.allow_water_mass_volume_override,
@@ -686,7 +705,6 @@ def main(argv: Optional[list[str]] = None) -> int:
             summary = analyse_priority_command(
                 priority_csv=args.priority_csv,
                 metadata_json=args.metadata_json,
-                audit_tau=args.audit_tau,
                 top_n=args.top_n,
                 select_flow_id=args.select_flow_id,
                 select_flow_name=args.select_flow_name,
@@ -694,11 +712,21 @@ def main(argv: Optional[list[str]] = None) -> int:
                 output_ranked_csv=args.output_ranked_csv,
             )
             print(format_analyse_priority_report(summary))
+        elif args.command == "evaluate-repair":
+            from .mapping_repair import RepairConfig, evaluate_mapping_repair
+            result = evaluate_mapping_repair(
+                RepairConfig(database=args.database, priority_csv=args.priority_csv,
+                             metadata_json=args.metadata_json, methods=args.methods, output_dir=args.output,
+                             mode=args.mode, flow_ids=args.flow_id, flow_ids_file=args.flow_ids_file,
+                             thresholds=args.thresholds.split(","), plots=not args.no_plots),
+                progress=(lambda message: print(message, file=sys.stderr, flush=True)) if args.verbose else None,
+            )
+            print(json.dumps({"status": result["status"], "outputs": result["outputs"],
+                              "threshold_summary": result["threshold_summary"]}, indent=2))
         elif args.command == "match-priority-glad":
             summary = match_priority_glad_command(
                 priority_csv=args.priority_csv,
                 metadata_json=args.metadata_json,
-                audit_tau=args.audit_tau,
                 output=args.output,
             )
             print(format_priority_glad_report(summary))

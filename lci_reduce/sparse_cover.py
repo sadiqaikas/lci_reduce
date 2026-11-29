@@ -70,15 +70,6 @@ class SparseCoverMatrix:
     scenario_values_by_col: Tuple[np.ndarray, ...]
 
 
-@dataclass(frozen=True)
-class SparseGreedyLadder:
-    order: Tuple[int, ...]
-    entry_thresholds: np.ndarray
-    lambda_after: np.ndarray
-    full: np.ndarray
-    active: np.ndarray
-
-
 def build_sparse_cover_matrix(
     rowsets: Sequence[_CategoryRowSet],
     n_cols: int,
@@ -271,54 +262,6 @@ def column_nonzero_mask(model: SparseCoverMatrix) -> np.ndarray:
             for index in range(model.n_cols)
         ],
         dtype=bool,
-    )
-
-
-def build_greedy_ladder_sparse(
-    model: SparseCoverMatrix,
-    exchange_keys: Sequence[str] | None = None,
-    tol: float = 1e-12,
-) -> SparseGreedyLadder:
-    entry_thresholds = np.full(model.n_cols, np.nan, dtype=float)
-    if model.n_rows == 0 or model.n_cols == 0 or not model.active.any():
-        return SparseGreedyLadder(
-            order=tuple(),
-            entry_thresholds=entry_thresholds,
-            lambda_after=np.zeros(0, dtype=float),
-            full=model.full,
-            active=model.active,
-        )
-    tie_rank = _deterministic_tie_rank(model.n_cols, exchange_keys)
-    selected = np.zeros(model.n_cols, dtype=bool)
-    retained = np.zeros(model.n_rows, dtype=float)
-    order: list[int] = []
-    lambda_after: list[float] = []
-    while True:
-        remaining = np.maximum(model.full - retained, 0.0)
-        scores = _compute_scores(model, remaining, selected)
-        best_score = float(scores.max(initial=-np.inf))
-        if not np.isfinite(best_score) or best_score <= 0.0:
-            break
-        contenders = np.flatnonzero(~selected & (best_score - scores <= tol))
-        if contenders.size == 0:
-            best_index = int(np.argmax(scores))
-        else:
-            best_index = int(contenders[np.argmin(tie_rank[contenders])])
-        coverage_before = np.ones(model.n_rows, dtype=float)
-        coverage_before[model.active] = np.clip(retained[model.active] / model.full[model.active], 0.0, 1.0)
-        entry_thresholds[best_index] = float(coverage_before[model.active].min()) if model.active.any() else 1.0
-        selected[best_index] = True
-        order.append(best_index)
-        add_column_contribution(model, retained, best_index)
-        coverage_after = np.ones(model.n_rows, dtype=float)
-        coverage_after[model.active] = np.clip(retained[model.active] / model.full[model.active], 0.0, 1.0)
-        lambda_after.append(float(coverage_after[model.active].min()) if model.active.any() else 1.0)
-    return SparseGreedyLadder(
-        order=tuple(order),
-        entry_thresholds=entry_thresholds,
-        lambda_after=np.asarray(lambda_after, dtype=float),
-        full=model.full,
-        active=model.active,
     )
 
 

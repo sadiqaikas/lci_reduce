@@ -163,7 +163,6 @@ class PriorityWorker(QObject):
         methods: str | None,
         output: str,
         method_selection: str,
-        audit_tau: list[float],
         strict_units: bool,
         tolerance: float,
         allow_water_mass_volume_override: bool,
@@ -173,7 +172,6 @@ class PriorityWorker(QObject):
         self.methods = methods
         self.output = output
         self.method_selection = method_selection
-        self.audit_tau = audit_tau
         self.strict_units = strict_units
         self.tolerance = tolerance
         self.allow_water_mass_volume_override = allow_water_mass_volume_override
@@ -186,7 +184,6 @@ class PriorityWorker(QObject):
                 methods=self.methods,
                 output=self.output,
                 method_selection=self.method_selection,
-                audit_tau=self.audit_tau,
                 strict_units=self.strict_units,
                 tolerance=self.tolerance,
                 allow_water_mass_volume_override=self.allow_water_mass_volume_override,
@@ -348,7 +345,7 @@ class MainWindow(QMainWindow):
         self.priority_methods_edit = QLineEdit()
         self.priority_output_edit = QLineEdit()
         self.priority_selection_edit = QLineEdit("all")
-        self.priority_audit_tau_edit = QLineEdit("0.95, 0.99")
+        self.priority_tolerance_edit = QLineEdit("1e-12")
         self.priority_strict_units = QCheckBox("Enforce strict unit compatibility")
         self.priority_strict_units.setChecked(True)
         self.priority_allow_water_mass_volume_override = QCheckBox(
@@ -364,52 +361,23 @@ class MainWindow(QMainWindow):
             "Allow water mass/volume override (1 kg = 0.001 m3)"
         )
         self.ambiguity_tolerance_edit = QLineEdit("1e-12")
-        self.ecospold_ambiguity_database_edit = QLineEdit()
-        self.ecospold_ambiguity_methods_edit = QLineEdit()
-        self.ecospold_ambiguity_output_edit = QLineEdit()
-        self.ecospold_ambiguity_selection_edit = QLineEdit("all")
-        self.ecospold_ambiguity_strict_units = QCheckBox("Enforce strict unit compatibility")
-        self.ecospold_ambiguity_strict_units.setChecked(True)
-        self.ecospold_ambiguity_allow_water_mass_volume_override = QCheckBox(
-            "Allow water mass/volume override (1 kg = 0.001 m3)"
-        )
-        self.ecospold_ambiguity_tolerance_edit = QLineEdit("1e-12")
-        self.ecospold_database_edit = QLineEdit()
-        self.ecospold_methods_edit = QLineEdit()
-        self.ecospold_output_edit = QLineEdit()
-        self.ecospold_tau_edit = QLineEdit("0.95")
-        self.ecospold_selection_edit = QLineEdit("all")
-        self.ecospold_policy_combo = QComboBox()
-        self.ecospold_policy_combo.addItems(["keep", "drop", "fail"])
-        self.ecospold_policy_combo.setCurrentText("drop")
-        self.ecospold_strict_units = QCheckBox("Enforce strict unit compatibility")
-        self.ecospold_strict_units.setChecked(True)
-        self.ecospold_allow_water_mass_volume_override = QCheckBox(
-            "Allow water mass/volume override (1 kg = 0.001 m3)"
-        )
-        self.ecospold_priority_database_edit = QLineEdit()
-        self.ecospold_priority_methods_edit = QLineEdit()
-        self.ecospold_priority_output_edit = QLineEdit()
-        self.ecospold_priority_selection_edit = QLineEdit("all")
-        self.ecospold_priority_audit_tau_edit = QLineEdit("0.95, 0.99")
-        self.ecospold_priority_strict_units = QCheckBox("Enforce strict unit compatibility")
-        self.ecospold_priority_strict_units.setChecked(True)
-        self.ecospold_priority_allow_water_mass_volume_override = QCheckBox(
-            "Allow water mass/volume override (1 kg = 0.001 m3)"
-        )
         method_selection_help = self._method_selection_help_text()
+        tolerance_help = (
+            "Absolute characterised-magnitude cutoff. A sign-split LCIA context is active only when "
+            "its total S_q is greater than this value. Lower values preserve smaller LCIA contexts but "
+            "can admit more floating-point noise."
+        )
         self.selection_edit.setToolTip(method_selection_help)
         self.selection_edit.setWhatsThis(method_selection_help)
         self.priority_selection_edit.setToolTip(method_selection_help)
         self.priority_selection_edit.setWhatsThis(method_selection_help)
         self.ambiguity_selection_edit.setToolTip(method_selection_help)
         self.ambiguity_selection_edit.setWhatsThis(method_selection_help)
-        self.ecospold_ambiguity_selection_edit.setToolTip(method_selection_help)
-        self.ecospold_ambiguity_selection_edit.setWhatsThis(method_selection_help)
-        self.ecospold_selection_edit.setToolTip(method_selection_help)
-        self.ecospold_selection_edit.setWhatsThis(method_selection_help)
-        self.ecospold_priority_selection_edit.setToolTip(method_selection_help)
-        self.ecospold_priority_selection_edit.setWhatsThis(method_selection_help)
+        priority_tie_help = "Dimensionless tolerance for peak share ties only. No contribution or context cutoff is applied."
+        self.priority_tolerance_edit.setToolTip(priority_tie_help)
+        self.priority_tolerance_edit.setWhatsThis(priority_tie_help)
+        self.ambiguity_tolerance_edit.setToolTip(tolerance_help)
+        self.ambiguity_tolerance_edit.setWhatsThis(tolerance_help)
 
         self.progress_bar = QProgressBar()
         self.progress_bar.setRange(0, 1)
@@ -423,18 +391,6 @@ class MainWindow(QMainWindow):
         self.ambiguity_progress_bar.setRange(0, 1)
         self.ambiguity_progress_bar.setValue(0)
         self.ambiguity_progress_bar.setTextVisible(False)
-        self.ecospold_ambiguity_progress_bar = QProgressBar()
-        self.ecospold_ambiguity_progress_bar.setRange(0, 1)
-        self.ecospold_ambiguity_progress_bar.setValue(0)
-        self.ecospold_ambiguity_progress_bar.setTextVisible(False)
-        self.ecospold_progress_bar = QProgressBar()
-        self.ecospold_progress_bar.setRange(0, 1)
-        self.ecospold_progress_bar.setValue(0)
-        self.ecospold_progress_bar.setTextVisible(False)
-        self.ecospold_priority_progress_bar = QProgressBar()
-        self.ecospold_priority_progress_bar.setRange(0, 1)
-        self.ecospold_priority_progress_bar.setValue(0)
-        self.ecospold_priority_progress_bar.setTextVisible(False)
 
         self.database_methods_label = QLabel("Select a database archive to check for embedded LCIA methods.")
         self.database_methods_label.setObjectName("muted")
@@ -447,21 +403,6 @@ class MainWindow(QMainWindow):
         )
         self.ambiguity_database_methods_label.setObjectName("muted")
         self.ambiguity_database_methods_label.setWordWrap(True)
-        self.ecospold_ambiguity_database_methods_label = QLabel(
-            "Select an EcoSpold1 process archive or folder to scan ambiguity records without reducing the database."
-        )
-        self.ecospold_ambiguity_database_methods_label.setObjectName("muted")
-        self.ecospold_ambiguity_database_methods_label.setWordWrap(True)
-        self.ecospold_database_methods_label = QLabel(
-            "Select an EcoSpold1 process archive or folder. External impact-method input is optional."
-        )
-        self.ecospold_database_methods_label.setObjectName("muted")
-        self.ecospold_database_methods_label.setWordWrap(True)
-        self.ecospold_priority_database_methods_label = QLabel(
-            "Select an EcoSpold1 process archive or folder. External impact-method input is optional."
-        )
-        self.ecospold_priority_database_methods_label.setObjectName("muted")
-        self.ecospold_priority_database_methods_label.setWordWrap(True)
         self.status_box = QPlainTextEdit()
         self.status_box.setReadOnly(True)
         self.output_box = QPlainTextEdit()
@@ -477,21 +418,6 @@ class MainWindow(QMainWindow):
         self.ambiguity_output_box = QPlainTextEdit()
         self.ambiguity_output_box.setReadOnly(True)
         self.ambiguity_output_box.setMaximumBlockCount(32)
-        self.ecospold_ambiguity_status_box = QPlainTextEdit()
-        self.ecospold_ambiguity_status_box.setReadOnly(True)
-        self.ecospold_ambiguity_output_box = QPlainTextEdit()
-        self.ecospold_ambiguity_output_box.setReadOnly(True)
-        self.ecospold_ambiguity_output_box.setMaximumBlockCount(32)
-        self.ecospold_status_box = QPlainTextEdit()
-        self.ecospold_status_box.setReadOnly(True)
-        self.ecospold_output_box = QPlainTextEdit()
-        self.ecospold_output_box.setReadOnly(True)
-        self.ecospold_output_box.setMaximumBlockCount(32)
-        self.ecospold_priority_status_box = QPlainTextEdit()
-        self.ecospold_priority_status_box.setReadOnly(True)
-        self.ecospold_priority_output_box = QPlainTextEdit()
-        self.ecospold_priority_output_box.setReadOnly(True)
-        self.ecospold_priority_output_box.setMaximumBlockCount(32)
 
         self.stage_value = QLabel("Idle")
         self.process_value = QLabel("0 / 0")
@@ -506,30 +432,13 @@ class MainWindow(QMainWindow):
         self.ambiguity_process_value = QLabel("0 / 0")
         self.ambiguity_current_process_value = QLabel("Ready")
         self.ambiguity_current_process_value.setWordWrap(True)
-        self.ecospold_ambiguity_stage_value = QLabel("Idle")
-        self.ecospold_ambiguity_process_value = QLabel("0 / 0")
-        self.ecospold_ambiguity_current_process_value = QLabel("Ready")
-        self.ecospold_ambiguity_current_process_value.setWordWrap(True)
-        self.ecospold_stage_value = QLabel("Idle")
-        self.ecospold_process_value = QLabel("0 / 0")
-        self.ecospold_exchange_value = QLabel("0 / 0")
-        self.ecospold_current_process_value = QLabel("Ready")
-        self.ecospold_current_process_value.setWordWrap(True)
-        self.ecospold_priority_stage_value = QLabel("Idle")
-        self.ecospold_priority_process_value = QLabel("0 / 0")
-        self.ecospold_priority_current_process_value = QLabel("Ready")
-        self.ecospold_priority_current_process_value.setWordWrap(True)
 
         self.inspect_button: QPushButton | None = None
         self.create_button: QPushButton | None = None
         self.priority_button: QPushButton | None = None
         self.ambiguity_button: QPushButton | None = None
-        self.ecospold_ambiguity_button: QPushButton | None = None
-        self.ecospold_create_button: QPushButton | None = None
-        self.ecospold_priority_button: QPushButton | None = None
         self.use_database_methods_button: QPushButton | None = None
         self.priority_use_database_methods_button: QPushButton | None = None
-        self.ecospold_ambiguity_use_database_methods_button: QPushButton | None = None
         self.selection_help_button = self._make_help_button(
             "Show method-selection syntax and examples.",
             self.show_method_selection_help,
@@ -542,22 +451,9 @@ class MainWindow(QMainWindow):
             "Show method-selection syntax and examples.",
             self.show_method_selection_help,
         )
-        self.ecospold_selection_help_button = self._make_help_button(
-            "Show method-selection syntax and examples.",
-            self.show_method_selection_help,
-        )
-        self.ecospold_ambiguity_selection_help_button = self._make_help_button(
-            "Show method-selection syntax and examples.",
-            self.show_method_selection_help,
-        )
-        self.ecospold_priority_selection_help_button = self._make_help_button(
-            "Show method-selection syntax and examples.",
-            self.show_method_selection_help,
-        )
         self.database_has_impact_methods = False
         self.priority_database_has_impact_methods = False
         self.ambiguity_database_has_impact_methods = False
-        self.ecospold_ambiguity_database_has_impact_methods = False
         self.diagnostic_database_has_impact_methods = False
 
         self._reduction_thread: QThread | None = None
@@ -910,19 +806,33 @@ class MainWindow(QMainWindow):
         tabs.addTab(self._build_priority_tab(), "Flow priority")
         self._hidden_tabs = [
             self._build_ambiguity_tab(),
-            self._build_ecospold_ambiguity_tab(),
-            self._build_ecospold_reduction_tab(),
-            self._build_ecospold_priority_tab(),
             self._build_greedy_exact_tab(),
         ]
         self._priority_glad_tab_index = tabs.addTab(self._build_priority_glad_placeholder(), "Priority -> GLAD")
         self._priority_analyser_tab_index = tabs.addTab(self._build_priority_analyser_placeholder(), "Priority analyser")
+        from .mapping_repair_gui import MappingRepairPanel
+        self.mapping_repair_panel = MappingRepairPanel()
+        self._close_after_repair = False
+        self.mapping_repair_panel.finished.connect(self._repair_finished_for_close)
+        tabs.addTab(self.mapping_repair_panel, "Mapping repair evaluation")
         tabs.addTab(self._build_curves_tab(), "Reduction curves")
         tabs.addTab(self._build_cli_tab(), "CLI info")
         tabs.currentChanged.connect(self._maybe_load_lazy_tabs)
         root.addWidget(tabs)
 
         self.setCentralWidget(central)
+
+    def closeEvent(self, event) -> None:
+        if self.mapping_repair_panel.running:
+            self._close_after_repair = True
+            self.mapping_repair_panel.cancel()
+            event.ignore()
+            return
+        super().closeEvent(event)
+
+    def _repair_finished_for_close(self) -> None:
+        if self._close_after_repair:
+            self.close()
 
     def _build_priority_analyser_placeholder(self) -> QWidget:
         frame = QFrame()
@@ -1210,7 +1120,7 @@ class MainWindow(QMainWindow):
             "Method selection",
             self._method_selection_row(self.priority_selection_edit, self.priority_selection_help_button),
         )
-        settings_form.addRow("Audit tau values", self.priority_audit_tau_edit)
+        settings_form.addRow("Peak tie tolerance", self.priority_tolerance_edit)
         settings_form.addRow("", self.priority_strict_units)
         settings_form.addRow("", self.priority_allow_water_mass_volume_override)
 
@@ -1327,260 +1237,6 @@ class MainWindow(QMainWindow):
         outputs_group = QGroupBox("Output artefacts")
         outputs_layout = QVBoxLayout(outputs_group)
         outputs_layout.addWidget(self.ambiguity_output_box)
-        logs_row.addWidget(activity_group, 1)
-        logs_row.addWidget(outputs_group, 1)
-        root.addLayout(logs_row)
-        return tab
-
-    def _build_ecospold_ambiguity_tab(self) -> QWidget:
-        tab = QWidget()
-        root = QVBoxLayout(tab)
-        root.setContentsMargins(14, 14, 14, 14)
-        root.setSpacing(12)
-
-        root.addWidget(
-            self._make_section_header(
-                "Explore LCIA ambiguities from EcoSpold1",
-                "Scan ambiguity records from an EcoSpold1 process archive or folder without reducing it. This uses the same ambiguity engine as the JSON-LD explorer.",
-            )
-        )
-
-        inputs_group = QGroupBox("Inputs")
-        inputs_form = QFormLayout(inputs_group)
-        inputs_form.setSpacing(10)
-        self.ecospold_ambiguity_use_database_methods_button = QPushButton("Use database methods")
-        self.ecospold_ambiguity_use_database_methods_button.setObjectName("secondary")
-        self.ecospold_ambiguity_use_database_methods_button.clicked.connect(self.use_ecospold_ambiguity_database_methods)
-        self.ecospold_ambiguity_use_database_methods_button.setEnabled(False)
-        inputs_form.addRow(
-            "Process archive or folder",
-            self._picker_row(self.ecospold_ambiguity_database_edit, "Browse", self.pick_ecospold_ambiguity_database),
-        )
-        inputs_form.addRow(
-            "Methods archive or folder",
-            self._picker_row(
-                self.ecospold_ambiguity_methods_edit,
-                "Browse",
-                self.pick_ecospold_ambiguity_methods,
-                extra_buttons=[self.ecospold_ambiguity_use_database_methods_button],
-            ),
-        )
-        inputs_form.addRow("", self.ecospold_ambiguity_database_methods_label)
-        inputs_form.addRow(
-            "Output folder",
-            self._picker_row(self.ecospold_ambiguity_output_edit, "Browse", self.pick_ecospold_ambiguity_output),
-        )
-
-        settings_group = QGroupBox("Scan settings")
-        settings_form = QFormLayout(settings_group)
-        settings_form.setSpacing(10)
-        settings_form.addRow(
-            "Method selection",
-            self._method_selection_row(
-                self.ecospold_ambiguity_selection_edit,
-                self.ecospold_ambiguity_selection_help_button,
-            ),
-        )
-        settings_form.addRow("Tolerance", self.ecospold_ambiguity_tolerance_edit)
-        settings_form.addRow("", self.ecospold_ambiguity_strict_units)
-        settings_form.addRow("", self.ecospold_ambiguity_allow_water_mass_volume_override)
-
-        top_row = QHBoxLayout()
-        top_row.addWidget(inputs_group, 3)
-        top_row.addWidget(settings_group, 2)
-        root.addLayout(top_row)
-
-        controls = QHBoxLayout()
-        self.ecospold_ambiguity_button = QPushButton("Explore ambiguities")
-        self.ecospold_ambiguity_button.clicked.connect(self.run_ecospold_ambiguity_explorer)
-        controls.addWidget(self.ecospold_ambiguity_button)
-        controls.addStretch(1)
-        root.addLayout(controls)
-
-        status_group = QGroupBox("Run status")
-        status_layout = QVBoxLayout(status_group)
-        stats_grid = QGridLayout()
-        stats_grid.addWidget(self._make_stat_card("Stage", self.ecospold_ambiguity_stage_value), 0, 0)
-        stats_grid.addWidget(self._make_stat_card("Processes", self.ecospold_ambiguity_process_value), 0, 1)
-        stats_grid.addWidget(
-            self._make_stat_card("Current process", self.ecospold_ambiguity_current_process_value),
-            1,
-            0,
-            1,
-            2,
-        )
-        status_layout.addLayout(stats_grid)
-        status_layout.addWidget(self.ecospold_ambiguity_progress_bar)
-        root.addWidget(status_group)
-
-        logs_row = QHBoxLayout()
-        activity_group = QGroupBox("Run log")
-        activity_layout = QVBoxLayout(activity_group)
-        activity_layout.addWidget(self.ecospold_ambiguity_status_box)
-        outputs_group = QGroupBox("Output artefacts")
-        outputs_layout = QVBoxLayout(outputs_group)
-        outputs_layout.addWidget(self.ecospold_ambiguity_output_box)
-        logs_row.addWidget(activity_group, 1)
-        logs_row.addWidget(outputs_group, 1)
-        root.addLayout(logs_row)
-        return tab
-
-    def _build_ecospold_reduction_tab(self) -> QWidget:
-        tab = QWidget()
-        root = QVBoxLayout(tab)
-        root.setContentsMargins(14, 14, 14, 14)
-        root.setSpacing(12)
-
-        root.addWidget(
-            self._make_section_header(
-                "EcoSpold1 reduction",
-                "Deterministic signed tau-cover on EcoSpold1 process archives using the same LCIA contribution and coverage rules as the JSON-LD reducer.",
-            )
-        )
-
-        inputs_group = QGroupBox("Inputs")
-        inputs_form = QFormLayout(inputs_group)
-        inputs_form.setSpacing(10)
-        inputs_form.addRow(
-            "Process archive or folder",
-            self._picker_row(self.ecospold_database_edit, "Browse", self.pick_ecospold_database),
-        )
-        inputs_form.addRow(
-            "Impact-method archive or folder",
-            self._picker_row(self.ecospold_methods_edit, "Browse", self.pick_ecospold_methods),
-        )
-        inputs_form.addRow("", self.ecospold_database_methods_label)
-        inputs_form.addRow(
-            "Output folder",
-            self._picker_row(self.ecospold_output_edit, "Browse", self.pick_ecospold_output),
-        )
-
-        settings_group = QGroupBox("Reduction settings")
-        settings_form = QFormLayout(settings_group)
-        settings_form.setSpacing(10)
-        settings_form.addRow("Tau", self.ecospold_tau_edit)
-        settings_form.addRow(
-            "Method selection",
-            self._method_selection_row(self.ecospold_selection_edit, self.ecospold_selection_help_button),
-        )
-        settings_form.addRow("Uncharacterised policy", self.ecospold_policy_combo)
-        settings_form.addRow("", self.ecospold_strict_units)
-        settings_form.addRow("", self.ecospold_allow_water_mass_volume_override)
-
-        top_row = QHBoxLayout()
-        top_row.addWidget(inputs_group, 3)
-        top_row.addWidget(settings_group, 2)
-        root.addLayout(top_row)
-
-        controls = QHBoxLayout()
-        self.ecospold_create_button = QPushButton("Create reduced EcoSpold archive")
-        self.ecospold_create_button.clicked.connect(self.run_ecospold_create)
-        controls.addWidget(self.ecospold_create_button)
-        controls.addStretch(1)
-        root.addLayout(controls)
-
-        status_group = QGroupBox("Run status")
-        status_layout = QVBoxLayout(status_group)
-        stats_grid = QGridLayout()
-        stats_grid.addWidget(self._make_stat_card("Stage", self.ecospold_stage_value), 0, 0)
-        stats_grid.addWidget(self._make_stat_card("Processes", self.ecospold_process_value), 0, 1)
-        stats_grid.addWidget(self._make_stat_card("Removed / seen", self.ecospold_exchange_value), 0, 2)
-        stats_grid.addWidget(self._make_stat_card("Current process", self.ecospold_current_process_value), 1, 0, 1, 3)
-        status_layout.addLayout(stats_grid)
-        status_layout.addWidget(self.ecospold_progress_bar)
-        root.addWidget(status_group)
-
-        logs_row = QHBoxLayout()
-        activity_group = QGroupBox("Run log")
-        activity_layout = QVBoxLayout(activity_group)
-        activity_layout.addWidget(self.ecospold_status_box)
-        outputs_group = QGroupBox("Output artefacts")
-        outputs_layout = QVBoxLayout(outputs_group)
-        outputs_layout.addWidget(self.ecospold_output_box)
-        logs_row.addWidget(activity_group, 1)
-        logs_row.addWidget(outputs_group, 1)
-        root.addLayout(logs_row)
-        return tab
-
-    def _build_ecospold_priority_tab(self) -> QWidget:
-        tab = QWidget()
-        root = QVBoxLayout(tab)
-        root.setContentsMargins(14, 14, 14, 14)
-        root.setSpacing(12)
-
-        root.addWidget(
-            self._make_section_header(
-                "EcoSpold1 flow priority",
-                "Generate LCIA-critical flow-priority sidecars from EcoSpold1 process archives without rewriting the source files.",
-            )
-        )
-
-        inputs_group = QGroupBox("Inputs")
-        inputs_form = QFormLayout(inputs_group)
-        inputs_form.setSpacing(10)
-        inputs_form.addRow(
-            "Process archive or folder",
-            self._picker_row(self.ecospold_priority_database_edit, "Browse", self.pick_ecospold_priority_database),
-        )
-        inputs_form.addRow(
-            "Impact-method archive or folder",
-            self._picker_row(self.ecospold_priority_methods_edit, "Browse", self.pick_ecospold_priority_methods),
-        )
-        inputs_form.addRow("", self.ecospold_priority_database_methods_label)
-        inputs_form.addRow(
-            "Output folder",
-            self._picker_row(self.ecospold_priority_output_edit, "Browse", self.pick_ecospold_priority_output),
-        )
-
-        settings_group = QGroupBox("Audit settings")
-        settings_form = QFormLayout(settings_group)
-        settings_form.setSpacing(10)
-        settings_form.addRow(
-            "Method selection",
-            self._method_selection_row(
-                self.ecospold_priority_selection_edit,
-                self.ecospold_priority_selection_help_button,
-            ),
-        )
-        settings_form.addRow("Audit tau values", self.ecospold_priority_audit_tau_edit)
-        settings_form.addRow("", self.ecospold_priority_strict_units)
-        settings_form.addRow("", self.ecospold_priority_allow_water_mass_volume_override)
-
-        top_row = QHBoxLayout()
-        top_row.addWidget(inputs_group, 3)
-        top_row.addWidget(settings_group, 2)
-        root.addLayout(top_row)
-
-        controls = QHBoxLayout()
-        self.ecospold_priority_button = QPushButton("Generate EcoSpold flow priority")
-        self.ecospold_priority_button.clicked.connect(self.run_ecospold_priority)
-        controls.addWidget(self.ecospold_priority_button)
-        controls.addStretch(1)
-        root.addLayout(controls)
-
-        status_group = QGroupBox("Run status")
-        status_layout = QVBoxLayout(status_group)
-        stats_grid = QGridLayout()
-        stats_grid.addWidget(self._make_stat_card("Stage", self.ecospold_priority_stage_value), 0, 0)
-        stats_grid.addWidget(self._make_stat_card("Processes", self.ecospold_priority_process_value), 0, 1)
-        stats_grid.addWidget(
-            self._make_stat_card("Current process", self.ecospold_priority_current_process_value),
-            1,
-            0,
-            1,
-            2,
-        )
-        status_layout.addLayout(stats_grid)
-        status_layout.addWidget(self.ecospold_priority_progress_bar)
-        root.addWidget(status_group)
-
-        logs_row = QHBoxLayout()
-        activity_group = QGroupBox("Run log")
-        activity_layout = QVBoxLayout(activity_group)
-        activity_layout.addWidget(self.ecospold_priority_status_box)
-        outputs_group = QGroupBox("Output artefacts")
-        outputs_layout = QVBoxLayout(outputs_group)
-        outputs_layout.addWidget(self.ecospold_priority_output_box)
         logs_row.addWidget(activity_group, 1)
         logs_row.addWidget(outputs_group, 1)
         root.addLayout(logs_row)
@@ -1926,7 +1582,6 @@ class MainWindow(QMainWindow):
                 f"  --database {database}{methods_arg} \\\n"
                 f"  --output {output_dir} \\\n"
                 "  --method-selection all \\\n"
-                "  --audit-tau 0.95 0.99 \\\n"
                 "  --strict-units true"
             ),
             "4. Analyse An Existing Priority File": (
@@ -1934,7 +1589,6 @@ class MainWindow(QMainWindow):
                 "lci_reduce analyse-priority \\\n"
                 f"  --priority-csv {priority_csv} \\\n"
                 f"  --metadata-json {metadata_json} \\\n"
-                "  --audit-tau 0.95 \\\n"
                 "  --top-n 20 \\\n"
                 "  --select-flow-id flow-1 \\\n"
                 "  --select-flow-name 'Sulfur dioxide' \\\n"
@@ -1999,15 +1653,6 @@ class MainWindow(QMainWindow):
     def append_ambiguity_status(self, text: str) -> None:
         self.ambiguity_status_box.appendPlainText(text)
 
-    def append_ecospold_ambiguity_status(self, text: str) -> None:
-        self.ecospold_ambiguity_status_box.appendPlainText(text)
-
-    def append_ecospold_status(self, text: str) -> None:
-        self.ecospold_status_box.appendPlainText(text)
-
-    def append_ecospold_priority_status(self, text: str) -> None:
-        self.ecospold_priority_status_box.appendPlainText(text)
-
     def append_diagnostic_status(self, text: str) -> None:
         self.diagnostic_status_box.appendPlainText(text)
 
@@ -2019,15 +1664,6 @@ class MainWindow(QMainWindow):
 
     def set_ambiguity_output_paths(self, lines: list[str]) -> None:
         self.ambiguity_output_box.setPlainText("\n".join(line for line in lines if line))
-
-    def set_ecospold_ambiguity_output_paths(self, lines: list[str]) -> None:
-        self.ecospold_ambiguity_output_box.setPlainText("\n".join(line for line in lines if line))
-
-    def set_ecospold_output_paths(self, lines: list[str]) -> None:
-        self.ecospold_output_box.setPlainText("\n".join(line for line in lines if line))
-
-    def set_ecospold_priority_output_paths(self, lines: list[str]) -> None:
-        self.ecospold_priority_output_box.setPlainText("\n".join(line for line in lines if line))
 
     def set_diagnostic_output_paths(self, lines: list[str]) -> None:
         self.diagnostic_output_box.setPlainText("\n".join(line for line in lines if line))
@@ -2054,28 +1690,6 @@ class MainWindow(QMainWindow):
         self.ambiguity_progress_bar.setRange(0, 1)
         self.ambiguity_progress_bar.setValue(0)
 
-    def reset_ecospold_ambiguity_metrics(self) -> None:
-        self.ecospold_ambiguity_stage_value.setText("Idle")
-        self.ecospold_ambiguity_process_value.setText("0 / 0")
-        self.ecospold_ambiguity_current_process_value.setText("Ready")
-        self.ecospold_ambiguity_progress_bar.setRange(0, 1)
-        self.ecospold_ambiguity_progress_bar.setValue(0)
-
-    def reset_ecospold_metrics(self) -> None:
-        self.ecospold_stage_value.setText("Idle")
-        self.ecospold_process_value.setText("0 / 0")
-        self.ecospold_exchange_value.setText("0 / 0")
-        self.ecospold_current_process_value.setText("Ready")
-        self.ecospold_progress_bar.setRange(0, 1)
-        self.ecospold_progress_bar.setValue(0)
-
-    def reset_ecospold_priority_metrics(self) -> None:
-        self.ecospold_priority_stage_value.setText("Idle")
-        self.ecospold_priority_process_value.setText("0 / 0")
-        self.ecospold_priority_current_process_value.setText("Ready")
-        self.ecospold_priority_progress_bar.setRange(0, 1)
-        self.ecospold_priority_progress_bar.setValue(0)
-
     def reset_diagnostic_metrics(self) -> None:
         self.diagnostic_stage_value.setText("Idle")
         self.diagnostic_runtime_value.setText("-")
@@ -2096,12 +1710,6 @@ class MainWindow(QMainWindow):
             self.priority_button.setDisabled(not enabled)
         if self.ambiguity_button is not None:
             self.ambiguity_button.setDisabled(not enabled)
-        if self.ecospold_ambiguity_button is not None:
-            self.ecospold_ambiguity_button.setDisabled(not enabled)
-        if self.ecospold_create_button is not None:
-            self.ecospold_create_button.setDisabled(not enabled)
-        if self.ecospold_priority_button is not None:
-            self.ecospold_priority_button.setDisabled(not enabled)
         if self.diagnostic_run_button is not None:
             self.diagnostic_run_button.setDisabled(not enabled)
         if self.use_database_methods_button is not None:
@@ -2113,10 +1721,6 @@ class MainWindow(QMainWindow):
         if self.ambiguity_use_database_methods_button is not None:
             self.ambiguity_use_database_methods_button.setDisabled(
                 (not enabled) or not self.ambiguity_database_has_impact_methods
-            )
-        if self.ecospold_ambiguity_use_database_methods_button is not None:
-            self.ecospold_ambiguity_use_database_methods_button.setDisabled(
-                (not enabled) or not self.ecospold_ambiguity_database_has_impact_methods
             )
         if self.diagnostic_use_database_methods_button is not None:
             self.diagnostic_use_database_methods_button.setDisabled(
@@ -2152,36 +1756,6 @@ class MainWindow(QMainWindow):
             self.ambiguity_progress_bar.setRange(0, 1)
             self.ambiguity_progress_bar.setValue(1)
         self.append_ambiguity_status(message)
-
-    def set_ecospold_ambiguity_busy(self, busy: bool, message: str) -> None:
-        self._set_run_controls_enabled(not busy)
-        if busy:
-            self.ecospold_ambiguity_stage_value.setText("Running")
-            self.ecospold_ambiguity_progress_bar.setRange(0, 0)
-        else:
-            self.ecospold_ambiguity_progress_bar.setRange(0, 1)
-            self.ecospold_ambiguity_progress_bar.setValue(1)
-        self.append_ecospold_ambiguity_status(message)
-
-    def set_ecospold_busy(self, busy: bool, message: str) -> None:
-        self._set_run_controls_enabled(not busy)
-        if busy:
-            self.ecospold_stage_value.setText("Running")
-            self.ecospold_progress_bar.setRange(0, 0)
-        else:
-            self.ecospold_progress_bar.setRange(0, 1)
-            self.ecospold_progress_bar.setValue(1)
-        self.append_ecospold_status(message)
-
-    def set_ecospold_priority_busy(self, busy: bool, message: str) -> None:
-        self._set_run_controls_enabled(not busy)
-        if busy:
-            self.ecospold_priority_stage_value.setText("Running")
-            self.ecospold_priority_progress_bar.setRange(0, 0)
-        else:
-            self.ecospold_priority_progress_bar.setRange(0, 1)
-            self.ecospold_priority_progress_bar.setValue(1)
-        self.append_ecospold_priority_status(message)
 
     def set_diagnostic_busy(self, busy: bool, message: str) -> None:
         self._set_run_controls_enabled(not busy)
@@ -2271,33 +1845,6 @@ class MainWindow(QMainWindow):
                 self.ambiguity_use_database_methods_button.setEnabled(False)
             return
 
-    def _set_ecospold_ambiguity_database_methods_hint(self, result: dict | None) -> None:
-        if not result:
-            self.ecospold_ambiguity_database_has_impact_methods = False
-            self.ecospold_ambiguity_database_methods_label.setText(
-                "Select an EcoSpold1 process archive or folder to scan ambiguity records without reducing the database."
-            )
-            if self.ecospold_ambiguity_use_database_methods_button is not None:
-                self.ecospold_ambiguity_use_database_methods_button.setEnabled(False)
-            return
-        if result.get("database_contains_impact_methods"):
-            self.ecospold_ambiguity_database_has_impact_methods = True
-            self.ecospold_ambiguity_database_methods_label.setText(
-                "The selected EcoSpold1 archive already contains "
-                f"{result.get('database_lcia_methods', 0)} impact methods and "
-                f"{result.get('database_lcia_categories', 0)} impact categories."
-            )
-            if self.ecospold_ambiguity_use_database_methods_button is not None and self._reduction_thread is None:
-                self.ecospold_ambiguity_use_database_methods_button.setEnabled(True)
-        else:
-            self.ecospold_ambiguity_database_has_impact_methods = False
-            self.ecospold_ambiguity_database_methods_label.setText(
-                "No embedded impact methods were found. Provide an optional methods archive or folder if required."
-            )
-            if self.ecospold_ambiguity_use_database_methods_button is not None:
-                self.ecospold_ambiguity_use_database_methods_button.setEnabled(False)
-            return
-
     def _set_diagnostic_database_methods_hint(self, result: dict | None) -> None:
         if not result:
             self.diagnostic_database_has_impact_methods = False
@@ -2324,22 +1871,6 @@ class MainWindow(QMainWindow):
             if self.diagnostic_use_database_methods_button is not None:
                 self.diagnostic_use_database_methods_button.setEnabled(False)
             return
-        if result.get("database_contains_impact_methods"):
-            self.priority_database_has_impact_methods = True
-            self.priority_database_methods_label.setText(
-                "The selected database already contains "
-                f"{result.get('database_lcia_methods', 0)} impact methods and "
-                f"{result.get('database_lcia_categories', 0)} impact categories."
-            )
-            if self.priority_use_database_methods_button is not None and self._reduction_thread is None:
-                self.priority_use_database_methods_button.setEnabled(True)
-        else:
-            self.priority_database_has_impact_methods = False
-            self.priority_database_methods_label.setText(
-                "No embedded impact methods were found. Provide an optional methods archive or folder if required."
-            )
-            if self.priority_use_database_methods_button is not None:
-                self.priority_use_database_methods_button.setEnabled(False)
 
     def pick_database(self) -> None:
         path, _ = QFileDialog.getOpenFileName(
@@ -2369,18 +1900,6 @@ class MainWindow(QMainWindow):
         path = QFileDialog.getExistingDirectory(self, "Select output folder")
         if path:
             self.output_edit.setText(path)
-
-    def _pick_folder_or_archive(self, folder_title: str, archive_title: str) -> str:
-        path = QFileDialog.getExistingDirectory(self, folder_title)
-        if path:
-            return path
-        path, _ = QFileDialog.getOpenFileName(
-            self,
-            archive_title,
-            "",
-            "Archive files (*.zip *.xml *.spold)",
-        )
-        return path
 
     def pick_priority_database(self) -> None:
         path, _ = QFileDialog.getOpenFileName(
@@ -2440,53 +1959,6 @@ class MainWindow(QMainWindow):
         if path:
             self.ambiguity_output_edit.setText(path)
 
-    def pick_ecospold_ambiguity_database(self) -> None:
-        path = self._pick_folder_or_archive("Select EcoSpold1 process folder", "Select EcoSpold1 process archive")
-        if path:
-            self.ecospold_ambiguity_database_edit.setText(path)
-            if self._reduction_thread is None:
-                self.inspect_ecospold_ambiguity_database_methods()
-
-    def pick_ecospold_ambiguity_methods(self) -> None:
-        path = self._pick_folder_or_archive("Select EcoSpold1 impact-method folder", "Select EcoSpold1 impact-method archive")
-        if path:
-            self.ecospold_ambiguity_methods_edit.setText(path)
-
-    def pick_ecospold_ambiguity_output(self) -> None:
-        path = QFileDialog.getExistingDirectory(self, "Select output folder")
-        if path:
-            self.ecospold_ambiguity_output_edit.setText(path)
-
-    def pick_ecospold_database(self) -> None:
-        path = self._pick_folder_or_archive("Select EcoSpold1 process folder", "Select EcoSpold1 process archive")
-        if path:
-            self.ecospold_database_edit.setText(path)
-
-    def pick_ecospold_methods(self) -> None:
-        path = self._pick_folder_or_archive("Select EcoSpold1 impact-method folder", "Select EcoSpold1 impact-method archive")
-        if path:
-            self.ecospold_methods_edit.setText(path)
-
-    def pick_ecospold_output(self) -> None:
-        path = QFileDialog.getExistingDirectory(self, "Select output folder")
-        if path:
-            self.ecospold_output_edit.setText(path)
-
-    def pick_ecospold_priority_database(self) -> None:
-        path = self._pick_folder_or_archive("Select EcoSpold1 process folder", "Select EcoSpold1 process archive")
-        if path:
-            self.ecospold_priority_database_edit.setText(path)
-
-    def pick_ecospold_priority_methods(self) -> None:
-        path = self._pick_folder_or_archive("Select EcoSpold1 impact-method folder", "Select EcoSpold1 impact-method archive")
-        if path:
-            self.ecospold_priority_methods_edit.setText(path)
-
-    def pick_ecospold_priority_output(self) -> None:
-        path = QFileDialog.getExistingDirectory(self, "Select output folder")
-        if path:
-            self.ecospold_priority_output_edit.setText(path)
-
     def pick_diagnostic_database(self) -> None:
         path, _ = QFileDialog.getOpenFileName(
             self,
@@ -2527,12 +1999,6 @@ class MainWindow(QMainWindow):
     def use_ambiguity_database_methods(self) -> None:
         self.ambiguity_methods_edit.clear()
         self.append_ambiguity_status("Using LCIA methods contained in the database. External methods input cleared.")
-
-    def use_ecospold_ambiguity_database_methods(self) -> None:
-        self.ecospold_ambiguity_methods_edit.clear()
-        self.append_ecospold_ambiguity_status(
-            "Using LCIA methods contained in the database. External methods input cleared."
-        )
 
     def use_diagnostic_database_methods(self) -> None:
         self.diagnostic_methods_edit.clear()
@@ -2587,22 +2053,6 @@ class MainWindow(QMainWindow):
             message = "Ambiguity exploration finished."
             self.set_ambiguity_busy(False, message)
             return
-        elif mode == "ecospold_ambiguity_hint":
-            message = "EcoSpold1 database method scan finished."
-            self.set_ecospold_ambiguity_busy(False, message)
-            return
-        elif mode == "ecospold_ambiguity":
-            message = "EcoSpold1 ambiguity exploration finished."
-            self.set_ecospold_ambiguity_busy(False, message)
-            return
-        elif mode == "ecospold_create":
-            message = "EcoSpold reduction finished."
-            self.set_ecospold_busy(False, message)
-            return
-        elif mode == "ecospold_priority":
-            message = "EcoSpold flow-priority audit finished."
-            self.set_ecospold_priority_busy(False, message)
-            return
         elif mode == "diagnostic_hint":
             message = "Database method scan finished."
             self.set_diagnostic_busy(False, message)
@@ -2643,16 +2093,6 @@ class MainWindow(QMainWindow):
         worker.failed.connect(self._handle_worker_failure)
         self._start_reduction_worker(worker, mode="ambiguity_hint")
 
-    def inspect_ecospold_ambiguity_database_methods(self) -> None:
-        database = self.ecospold_ambiguity_database_edit.text().strip()
-        if not database or self._reduction_thread is not None:
-            return
-        self.set_ecospold_ambiguity_busy(True, "Inspecting EcoSpold1 methods...")
-        worker = InspectWorker(database, None)
-        worker.finished.connect(self._handle_ecospold_ambiguity_database_method_hint)
-        worker.failed.connect(self._handle_worker_failure)
-        self._start_reduction_worker(worker, mode="ecospold_ambiguity_hint")
-
     def inspect_diagnostic_database_methods(self) -> None:
         database = self.diagnostic_database_edit.text().strip()
         if not database or self._reduction_thread is not None:
@@ -2685,13 +2125,6 @@ class MainWindow(QMainWindow):
             self.append_ambiguity_status(data["database_methods_hint"])
 
     @Slot(object)
-    def _handle_ecospold_ambiguity_database_method_hint(self, result: object) -> None:
-        data = result if isinstance(result, dict) else None
-        self._set_ecospold_ambiguity_database_methods_hint(data)
-        if data and data.get("database_methods_hint"):
-            self.append_ecospold_ambiguity_status(data["database_methods_hint"])
-
-    @Slot(object)
     def _handle_diagnostic_database_method_hint(self, result: object) -> None:
         data = result if isinstance(result, dict) else None
         self._set_diagnostic_database_methods_hint(data)
@@ -2705,12 +2138,6 @@ class MainWindow(QMainWindow):
             self.append_priority_status(f"Run failed: {message}")
         elif self._reduction_mode in {"ambiguity", "ambiguity_hint"}:
             self.append_ambiguity_status(f"Run failed: {message}")
-        elif self._reduction_mode in {"ecospold_ambiguity", "ecospold_ambiguity_hint"}:
-            self.append_ecospold_ambiguity_status(f"Run failed: {message}")
-        elif self._reduction_mode == "ecospold_create":
-            self.append_ecospold_status(f"Run failed: {message}")
-        elif self._reduction_mode == "ecospold_priority":
-            self.append_ecospold_priority_status(f"Run failed: {message}")
         elif self._reduction_mode in {"diagnostic", "diagnostic_hint"}:
             self.append_diagnostic_status(f"Run failed: {message}")
         else:
@@ -2773,63 +2200,6 @@ class MainWindow(QMainWindow):
         self.ambiguity_current_process_value.setText(update.process_name or update.message)
         self.append_ambiguity_status(update.message)
 
-    def update_ecospold_ambiguity_progress(self, update: CreateProgressUpdate) -> None:
-        stage_total = max(update.stage_total or update.total or 1, 1)
-        stage_current = min(max(update.stage_current or update.current, 0), stage_total)
-        self.ecospold_ambiguity_stage_value.setText(f"{stage_current} / {stage_total}")
-
-        if update.process_total:
-            current = min(max(update.process_current or 0, 0), update.process_total)
-            self.ecospold_ambiguity_process_value.setText(f"{current} / {update.process_total}")
-            self.ecospold_ambiguity_progress_bar.setRange(0, update.process_total)
-            self.ecospold_ambiguity_progress_bar.setValue(current)
-        else:
-            self.ecospold_ambiguity_process_value.setText("0 / 0")
-            self.ecospold_ambiguity_progress_bar.setRange(0, stage_total)
-            self.ecospold_ambiguity_progress_bar.setValue(stage_current)
-
-        self.ecospold_ambiguity_current_process_value.setText(update.process_name or update.message)
-        self.append_ecospold_ambiguity_status(update.message)
-
-    def update_ecospold_progress(self, update: CreateProgressUpdate) -> None:
-        stage_total = max(update.stage_total or update.total or 1, 1)
-        stage_current = min(max(update.stage_current or update.current, 0), stage_total)
-        self.ecospold_stage_value.setText(f"{stage_current} / {stage_total}")
-
-        if update.process_total:
-            current = min(max(update.process_current or 0, 0), update.process_total)
-            self.ecospold_process_value.setText(f"{current} / {update.process_total}")
-            self.ecospold_progress_bar.setRange(0, update.process_total)
-            self.ecospold_progress_bar.setValue(current)
-        else:
-            self.ecospold_process_value.setText("0 / 0")
-            self.ecospold_progress_bar.setRange(0, stage_total)
-            self.ecospold_progress_bar.setValue(stage_current)
-
-        removed = update.n_elementary_removed or 0
-        before = update.n_elementary_before or 0
-        self.ecospold_exchange_value.setText(f"{removed} / {before}")
-        self.ecospold_current_process_value.setText(update.process_name or update.message)
-        self.append_ecospold_status(update.message)
-
-    def update_ecospold_priority_progress(self, update: CreateProgressUpdate) -> None:
-        stage_total = max(update.stage_total or update.total or 1, 1)
-        stage_current = min(max(update.stage_current or update.current, 0), stage_total)
-        self.ecospold_priority_stage_value.setText(f"{stage_current} / {stage_total}")
-
-        if update.process_total:
-            current = min(max(update.process_current or 0, 0), update.process_total)
-            self.ecospold_priority_process_value.setText(f"{current} / {update.process_total}")
-            self.ecospold_priority_progress_bar.setRange(0, update.process_total)
-            self.ecospold_priority_progress_bar.setValue(current)
-        else:
-            self.ecospold_priority_process_value.setText("0 / 0")
-            self.ecospold_priority_progress_bar.setRange(0, stage_total)
-            self.ecospold_priority_progress_bar.setValue(stage_current)
-
-        self.ecospold_priority_current_process_value.setText(update.process_name or update.message)
-        self.append_ecospold_priority_status(update.message)
-
     def run_inspect(self) -> None:
         if self._reduction_thread is not None:
             return
@@ -2887,58 +2257,6 @@ class MainWindow(QMainWindow):
         worker.finished.connect(self._handle_create_result)
         worker.failed.connect(self._handle_worker_failure)
         self._start_reduction_worker(worker, mode="create")
-
-    def run_ecospold_create(self) -> None:
-        if self._reduction_thread is not None:
-            return
-        database = self.ecospold_database_edit.text().strip()
-        output = self.ecospold_output_edit.text().strip()
-        if not database or not output:
-            QMessageBox.warning(
-                self,
-                "Missing input",
-                "Select an EcoSpold1 process archive or folder and an output folder.",
-            )
-            return
-
-        self.ecospold_status_box.clear()
-        self.ecospold_output_box.clear()
-        self.reset_ecospold_metrics()
-        self.set_ecospold_busy(True, "Creating reduced EcoSpold archive...")
-        try:
-            tau = float(self.ecospold_tau_edit.text())
-        except ValueError:
-            self.set_ecospold_busy(False, "EcoSpold reduction aborted.")
-            QMessageBox.warning(self, "Invalid tau", "Tau must be a numeric value in (0, 1].")
-            return
-
-        worker = CreateWorker(
-            database=database,
-            methods=self.ecospold_methods_edit.text().strip() or None,
-            output=output,
-            tau=tau,
-            method_selection=self.ecospold_selection_edit.text(),
-            uncharacterised_policy=self.ecospold_policy_combo.currentText(),
-            strict_units=self.ecospold_strict_units.isChecked(),
-            tolerance=1e-12,
-            allow_water_mass_volume_override=self.ecospold_allow_water_mass_volume_override.isChecked(),
-        )
-        worker.progress.connect(self.update_ecospold_progress)
-        worker.finished.connect(self._handle_ecospold_create_result)
-        worker.failed.connect(self._handle_worker_failure)
-        self._start_reduction_worker(worker, mode="ecospold_create")
-
-    def _parse_audit_tau_values(self, value: str) -> list[float]:
-        raw_text = value.replace("\n", " ").replace(",", " ")
-        tokens = [token.strip() for token in raw_text.split()]
-        result: list[float] = []
-        for token in tokens:
-            if not token:
-                continue
-            result.append(float(token))
-        if not result:
-            raise ValueError("Provide at least one audit tau value.")
-        return result
 
     def _parse_diagnostic_tau_values(self, value: str) -> list[float]:
         raw_text = value.replace("\n", " ").replace(",", " ")
@@ -3011,10 +2329,14 @@ class MainWindow(QMainWindow):
         self.reset_priority_metrics()
         self.set_priority_busy(True, "Generating flow-priority files...")
         try:
-            audit_tau = self._parse_audit_tau_values(self.priority_audit_tau_edit.text())
-        except ValueError as exc:
-            self.set_priority_busy(False, "Flow-priority audit aborted.")
-            QMessageBox.warning(self, "Invalid audit tau values", str(exc))
+            tolerance = float(self.priority_tolerance_edit.text())
+        except ValueError:
+            self.set_priority_busy(False, "Priority generation aborted.")
+            QMessageBox.warning(self, "Invalid tolerance", "Peak tie tolerance must be a numeric value.")
+            return
+        if tolerance <= 0.0:
+            self.set_priority_busy(False, "Priority generation aborted.")
+            QMessageBox.warning(self, "Invalid tolerance", "Peak tie tolerance must be greater than zero.")
             return
 
         worker = PriorityWorker(
@@ -3022,9 +2344,8 @@ class MainWindow(QMainWindow):
             methods=self.priority_methods_edit.text().strip() or None,
             output=output,
             method_selection=self.priority_selection_edit.text(),
-            audit_tau=audit_tau,
             strict_units=self.priority_strict_units.isChecked(),
-            tolerance=1e-12,
+            tolerance=tolerance,
             allow_water_mass_volume_override=self.priority_allow_water_mass_volume_override.isChecked(),
         )
         worker.progress.connect(self.update_priority_progress)
@@ -3055,6 +2376,10 @@ class MainWindow(QMainWindow):
             self.set_ambiguity_busy(False, "Ambiguity exploration aborted.")
             QMessageBox.warning(self, "Invalid tolerance", "Tolerance must be a numeric value.")
             return
+        if tolerance <= 0.0:
+            self.set_ambiguity_busy(False, "Ambiguity exploration aborted.")
+            QMessageBox.warning(self, "Invalid tolerance", "Tolerance must be greater than zero.")
+            return
 
         worker = AmbiguityExplorerWorker(
             AmbiguityExploreConfig(
@@ -3072,85 +2397,6 @@ class MainWindow(QMainWindow):
         worker.failed.connect(self._handle_worker_failure)
         self._start_reduction_worker(worker, mode="ambiguity")
 
-    def run_ecospold_ambiguity_explorer(self) -> None:
-        if self._reduction_thread is not None:
-            return
-        database = self.ecospold_ambiguity_database_edit.text().strip()
-        output = self.ecospold_ambiguity_output_edit.text().strip()
-        if not database or not output:
-            QMessageBox.warning(
-                self,
-                "Missing input",
-                "Select an EcoSpold1 process archive or folder and an output folder.",
-            )
-            return
-
-        self.ecospold_ambiguity_status_box.clear()
-        self.ecospold_ambiguity_output_box.clear()
-        self.reset_ecospold_ambiguity_metrics()
-        self.set_ecospold_ambiguity_busy(True, "Exploring EcoSpold1 LCIA ambiguities...")
-        try:
-            tolerance = float(self.ecospold_ambiguity_tolerance_edit.text())
-        except ValueError:
-            self.set_ecospold_ambiguity_busy(False, "EcoSpold1 ambiguity exploration aborted.")
-            QMessageBox.warning(self, "Invalid tolerance", "Tolerance must be a numeric value.")
-            return
-
-        worker = AmbiguityExplorerWorker(
-            AmbiguityExploreConfig(
-                database=database,
-                methods=self.ecospold_ambiguity_methods_edit.text().strip() or None,
-                output_dir=output,
-                method_selection=self.ecospold_ambiguity_selection_edit.text().strip() or "all",
-                strict_units=self.ecospold_ambiguity_strict_units.isChecked(),
-                tolerance=tolerance,
-                allow_water_mass_volume_override=self.ecospold_ambiguity_allow_water_mass_volume_override.isChecked(),
-            )
-        )
-        worker.progress.connect(self.update_ecospold_ambiguity_progress)
-        worker.finished.connect(self._handle_ecospold_ambiguity_result)
-        worker.failed.connect(self._handle_worker_failure)
-        self._start_reduction_worker(worker, mode="ecospold_ambiguity")
-
-    def run_ecospold_priority(self) -> None:
-        if self._reduction_thread is not None:
-            return
-        database = self.ecospold_priority_database_edit.text().strip()
-        output = self.ecospold_priority_output_edit.text().strip()
-        if not database or not output:
-            QMessageBox.warning(
-                self,
-                "Missing input",
-                "Select an EcoSpold1 process archive or folder and an output folder.",
-            )
-            return
-
-        self.ecospold_priority_status_box.clear()
-        self.ecospold_priority_output_box.clear()
-        self.reset_ecospold_priority_metrics()
-        self.set_ecospold_priority_busy(True, "Generating EcoSpold flow-priority files...")
-        try:
-            audit_tau = self._parse_audit_tau_values(self.ecospold_priority_audit_tau_edit.text())
-        except ValueError as exc:
-            self.set_ecospold_priority_busy(False, "EcoSpold flow-priority audit aborted.")
-            QMessageBox.warning(self, "Invalid audit tau values", str(exc))
-            return
-
-        worker = PriorityWorker(
-            database=database,
-            methods=self.ecospold_priority_methods_edit.text().strip() or None,
-            output=output,
-            method_selection=self.ecospold_priority_selection_edit.text(),
-            audit_tau=audit_tau,
-            strict_units=self.ecospold_priority_strict_units.isChecked(),
-            tolerance=1e-12,
-            allow_water_mass_volume_override=self.ecospold_priority_allow_water_mass_volume_override.isChecked(),
-        )
-        worker.progress.connect(self.update_ecospold_priority_progress)
-        worker.finished.connect(self._handle_ecospold_priority_result)
-        worker.failed.connect(self._handle_worker_failure)
-        self._start_reduction_worker(worker, mode="ecospold_priority")
-
     @Slot(object)
     def _handle_create_result(self, result: object) -> None:
         output_text: list[str] = []
@@ -3164,20 +2410,6 @@ class MainWindow(QMainWindow):
             )
             self.set_output_paths(output_text)
             self.append_status(json.dumps(result.summary, indent=2, ensure_ascii=True))
-
-    @Slot(object)
-    def _handle_ecospold_create_result(self, result: object) -> None:
-        output_text: list[str] = []
-        if hasattr(result, "output_zip"):
-            output_text.extend(
-                [
-                    result.output_zip,
-                    result.run_summary_json,
-                    result.reduction_debug_ndjson,
-                ]
-            )
-            self.set_ecospold_output_paths(output_text)
-            self.append_ecospold_status(json.dumps(result.summary, indent=2, ensure_ascii=True))
 
     @Slot(object)
     def _handle_priority_result(self, result: object) -> None:
@@ -3204,32 +2436,6 @@ class MainWindow(QMainWindow):
             )
             self.set_ambiguity_output_paths(output_text)
             self.append_ambiguity_status(json.dumps(result.metadata, indent=2, ensure_ascii=True))
-
-    @Slot(object)
-    def _handle_ecospold_ambiguity_result(self, result: object) -> None:
-        output_text: list[str] = []
-        if hasattr(result, "cf_ambiguities_csv"):
-            output_text.extend(
-                [
-                    result.cf_ambiguities_csv,
-                    result.cf_ambiguity_metadata_json,
-                ]
-            )
-            self.set_ecospold_ambiguity_output_paths(output_text)
-            self.append_ecospold_ambiguity_status(json.dumps(result.metadata, indent=2, ensure_ascii=True))
-
-    @Slot(object)
-    def _handle_ecospold_priority_result(self, result: object) -> None:
-        output_text: list[str] = []
-        if hasattr(result, "flow_priority_csv"):
-            output_text.extend(
-                [
-                    result.flow_priority_csv,
-                    result.flow_priority_metadata_json,
-                ]
-            )
-            self.set_ecospold_priority_output_paths(output_text)
-            self.append_ecospold_priority_status(json.dumps(result.metadata, indent=2, ensure_ascii=True))
 
     @Slot(object)
     def _handle_diagnostic_result(self, result: object) -> None:

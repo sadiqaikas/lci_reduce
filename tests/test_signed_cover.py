@@ -1,7 +1,6 @@
 import numpy as np
 import pytest
 
-from lci_reduce.flow_priority import build_greedy_ladder, prefix_length_for_tau
 from lci_reduce.reducer import signed_tau_cover
 
 
@@ -25,9 +24,3 @@ def test_signed_tau_cover_uses_ratio_space_tolerance_for_tiny_active_rows():
     result = signed_tau_cover(matrix, 0.95, exchange_keys=["a", "b"])
     assert result["selected"].tolist() == [True, True]
     assert result["coverage_pos_by_category"][0] == pytest.approx(1.0)
-
-
-def test_priority_prefix_length_uses_ratio_space_threshold_for_tiny_active_rows():
-    matrix = np.array([[1.0e-12, 0.9e-12]], dtype=float)
-    ladder = build_greedy_ladder(matrix, exchange_keys=["a", "b"], tol=1e-12)
-    assert prefix_length_for_tau(ladder, 0.95, tol=1e-12) == 2

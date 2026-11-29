@@ -23,23 +23,30 @@ def qapp():
     return app
 
 
+PRIORITY_COLUMNS = [
+    "flow_id",
+    "flow_name",
+    "compartment",
+    "subcompartment",
+    "reference_unit",
+    "occurrence_count",
+    "characterised_occurrence_count",
+    "max_local_share",
+    "peak_process_id",
+    "peak_process_name",
+    "peak_method_id",
+    "peak_method_name",
+    "peak_category_id",
+    "peak_category_name",
+    "peak_cf_context_kind",
+    "peak_cf_context_id",
+    "peak_side",
+    "peak_tie_count",
+    "outside_peak_context_max",
+]
+
+
 def _write_priority_csv(path: Path) -> Path:
-    fieldnames = [
-        "flow_id",
-        "flow_name",
-        "compartment",
-        "subcompartment",
-        "reference_unit",
-        "occurrence_count",
-        "characterised_occurrence_count",
-        "tau_entry_min",
-        "tau_entry_median",
-        "tau_entry_max",
-        "eta_0_95",
-        "loss_max_0_95",
-        "eta_0_99",
-        "loss_max_0_99",
-    ]
     rows = [
         {
             "flow_id": "flow-a",
@@ -49,13 +56,18 @@ def _write_priority_csv(path: Path) -> Path:
             "reference_unit": "kg",
             "occurrence_count": "2",
             "characterised_occurrence_count": "2",
-            "tau_entry_min": "0.1",
-            "tau_entry_median": "0.2",
-            "tau_entry_max": "0.3",
-            "eta_0_95": "0",
-            "loss_max_0_95": "0",
-            "eta_0_99": "0.1",
-            "loss_max_0_99": "0.1",
+            "max_local_share": "0.3",
+            "peak_process_id": "P1",
+            "peak_process_name": "P1",
+            "peak_method_id": "M1",
+            "peak_method_name": "Method",
+            "peak_category_id": "C1",
+            "peak_category_name": "Climate",
+            "peak_cf_context_id": "exact",
+            "peak_cf_context_kind": "exact",
+            "peak_side": "+",
+            "peak_tie_count": "1",
+            "outside_peak_context_max": "0.1",
         },
         {
             "flow_id": "flow-b",
@@ -65,17 +77,43 @@ def _write_priority_csv(path: Path) -> Path:
             "reference_unit": "kg",
             "occurrence_count": "2",
             "characterised_occurrence_count": "2",
-            "tau_entry_min": "0.4",
-            "tau_entry_median": "0.5",
-            "tau_entry_max": "0.6",
-            "eta_0_95": "0.2",
-            "loss_max_0_95": "0.5",
-            "eta_0_99": "0.2",
-            "loss_max_0_99": "0.5",
+            "max_local_share": "0.6",
+            "peak_process_id": "P2",
+            "peak_process_name": "P2",
+            "peak_method_id": "M1",
+            "peak_method_name": "Method",
+            "peak_category_id": "C1",
+            "peak_category_name": "Climate",
+            "peak_cf_context_id": "exact",
+            "peak_cf_context_kind": "exact",
+            "peak_side": "+",
+            "peak_tie_count": "1",
+            "outside_peak_context_max": "0.2",
+        },
+        {
+            "flow_id": "flow-c",
+            "flow_name": "Gamma",
+            "compartment": "water",
+            "subcompartment": "fresh water",
+            "reference_unit": "kg",
+            "occurrence_count": "1",
+            "characterised_occurrence_count": "0",
+            "max_local_share": "0",
+            "peak_process_id": "",
+            "peak_process_name": "",
+            "peak_method_id": "",
+            "peak_method_name": "",
+            "peak_category_id": "",
+            "peak_category_name": "",
+            "peak_cf_context_id": "",
+            "peak_cf_context_kind": "",
+            "peak_side": "",
+            "peak_tie_count": "0",
+            "outside_peak_context_max": "0",
         },
     ]
     with path.open("w", encoding="utf-8", newline="") as handle:
-        writer = csv.DictWriter(handle, fieldnames=fieldnames)
+        writer = csv.DictWriter(handle, fieldnames=PRIORITY_COLUMNS)
         writer.writeheader()
         writer.writerows(rows)
     return path
@@ -145,65 +183,64 @@ def _patch_assets(monkeypatch: pytest.MonkeyPatch, asset_dir: Path) -> None:
     monkeypatch.setattr(priority_glad_module, "glad_asset_dir", lambda: asset_dir)
 
 
-def test_panel_loads_tau_selector_and_target_columns(tmp_path: Path, qapp, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_panel_loads_target_columns_and_exposure_rows(tmp_path: Path, qapp, monkeypatch: pytest.MonkeyPatch) -> None:
     asset_dir = _write_asset_dir(tmp_path / "assets")
     priority_csv = _write_priority_csv(tmp_path / "priority.csv")
     _patch_assets(monkeypatch, asset_dir)
     panel = PriorityGladPanel()
     panel.priority_csv_edit.setText(str(priority_csv))
-    panel.load_matches()
+    panel.load_and_match()
     QApplication.processEvents()
 
-    assert panel.audit_tau_combo.count() == 2
-    assert panel.audit_tau_combo.itemText(0) == "0.95"
     assert panel.table.columnCount() == 11
+    assert panel.table.horizontalHeaderItem(2).text() == "max_local_share"
     assert panel.table.horizontalHeaderItem(4).text() == "ecoinventEFv3.7"
     assert panel.table.horizontalHeaderItem(7).text() == "IDEA_EFv2.3"
-    assert panel.table.rowCount() == 2
+    assert panel.table.rowCount() == 3
+    assert panel.table.item(0, 1).text() == "flow-b"
 
 
-def test_unmatched_filter_reduces_table_and_detail_shows_candidates(tmp_path: Path, qapp, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_filters_reduce_table_and_detail_shows_candidates(tmp_path: Path, qapp, monkeypatch: pytest.MonkeyPatch) -> None:
     asset_dir = _write_asset_dir(tmp_path / "assets")
     priority_csv = _write_priority_csv(tmp_path / "priority.csv")
     _patch_assets(monkeypatch, asset_dir)
     panel = PriorityGladPanel()
     panel.priority_csv_edit.setText(str(priority_csv))
-    panel.load_matches()
+    panel.load_and_match()
     panel.target_filter_combo.setCurrentIndex(panel.target_filter_combo.findData("ecoinventEFv3.7"))
     panel.status_filter_combo.setCurrentIndex(panel.status_filter_combo.findData("unmatched"))
+    panel.exposed_only_checkbox.setChecked(True)
     QApplication.processEvents()
 
     assert panel.table.rowCount() == 1
     assert panel.table.item(0, 1).text() == "flow-b"
-    assert '"candidate_count": 2' in panel.detail_box.toPlainText()
+    panel.table.selectRow(0)
+    panel.update_detail()
+    assert "candidates=2" in panel.detail_box.toPlainText()
 
 
 def test_export_actions_write_expected_files(tmp_path: Path, qapp, monkeypatch: pytest.MonkeyPatch) -> None:
     asset_dir = _write_asset_dir(tmp_path / "assets")
     priority_csv = _write_priority_csv(tmp_path / "priority.csv")
     output_dir = tmp_path / "out"
-    filtered_csv = tmp_path / "filtered.csv"
-    unmatched_csv = tmp_path / "unmatched.csv"
+    visible_csv = tmp_path / "visible.csv"
     _patch_assets(monkeypatch, asset_dir)
     panel = PriorityGladPanel()
     panel.priority_csv_edit.setText(str(priority_csv))
     panel.output_dir_edit.setText(str(output_dir))
-    panel.load_matches()
+    panel.load_and_match()
     panel.target_filter_combo.setCurrentIndex(panel.target_filter_combo.findData("ecoinventEFv3.7"))
     QApplication.processEvents()
 
-    monkeypatch.setattr(QMessageBox, "information", staticmethod(lambda *args, **kwargs: QMessageBox.Ok))
     monkeypatch.setattr(QMessageBox, "warning", staticmethod(lambda *args, **kwargs: QMessageBox.Ok))
-    monkeypatch.setattr(QFileDialog, "getSaveFileName", staticmethod(lambda *args, **kwargs: (str(filtered_csv), "CSV files (*.csv)")))
-    panel.export_filtered_table()
-    assert filtered_csv.exists()
+    monkeypatch.setattr(
+        QFileDialog,
+        "getSaveFileName",
+        staticmethod(lambda *args, **kwargs: (str(visible_csv), "CSV files (*.csv)")),
+    )
+    panel.export_visible_rows()
+    assert visible_csv.exists()
 
-    monkeypatch.setattr(QFileDialog, "getSaveFileName", staticmethod(lambda *args, **kwargs: (str(unmatched_csv), "CSV files (*.csv)")))
-    panel.status_filter_combo.setCurrentIndex(panel.status_filter_combo.findData("unmatched"))
-    QApplication.processEvents()
-    panel.export_unmatched_for_target()
-    assert unmatched_csv.exists()
-
-    panel.export_all_reports()
+    panel.write_outputs()
     assert (output_dir / "priority_glad_summary.json").exists()
     assert (output_dir / "ecoinventEFv3.7_matches.csv").exists()

@@ -10,7 +10,6 @@ import pytest
 
 from lci_reduce.contribution import build_contribution_details
 from lci_reduce.errors import ScenarioExpansionError
-from lci_reduce.flow_priority import single_flow_shortfall
 from lci_reduce.cli import priority_command
 from lci_reduce.models import CharacterisationFactorCandidate, FlowInfo, ImpactCategory
 from lci_reduce.reducer import signed_tau_cover
@@ -325,7 +324,7 @@ def test_greedy_selects_one_retained_set_satisfying_all_scenario_rows() -> None:
     assert np.all(retained[active] >= 0.95 * full[active] - 1e-12)
 
 
-def test_flow_priority_uses_complete_scenario_rows_for_eta_and_loss_max(tmp_path: Path) -> None:
+def test_flow_priority_uses_complete_cf_contexts_for_exposure(tmp_path: Path) -> None:
     db_zip = make_priority_scenario_zip(tmp_path)
     output_dir = tmp_path / "priority_out"
     result = priority_command(
@@ -333,20 +332,18 @@ def test_flow_priority_uses_complete_scenario_rows_for_eta_and_loss_max(tmp_path
         methods=None,
         output=str(output_dir),
         method_selection="all",
-        audit_tau=[0.95],
         strict_units=True,
         tolerance=1e-12,
     )
     _header, rows = _read_csv_rows(Path(result.flow_priority_csv))
     row_lookup = {row["flow_id"]: row for row in rows}
     ambiguous = row_lookup["flow-amb"]
-    expected_loss = 100.0 / 180.0
-    expected_eta = single_flow_shortfall(0.95, 1.0, expected_loss)
-    assert float(ambiguous["loss_max_0_95"]) == pytest.approx(expected_loss)
-    assert float(ambiguous["eta_0_95"]) == pytest.approx(expected_eta)
+    expected_exposure = 100.0 / 180.0
+    assert float(ambiguous["max_local_share"]) == pytest.approx(expected_exposure)
+    assert float(ambiguous["outside_peak_context_max"]) == pytest.approx(20.0 / 100.0)
 
 
-def test_priority_witness_includes_scenario_label(tmp_path: Path) -> None:
+def test_priority_witness_records_cf_context_kind_and_opaque_id(tmp_path: Path) -> None:
     db_zip = make_priority_scenario_zip(tmp_path)
     output_dir = tmp_path / "priority_witness_out"
     result = priority_command(
@@ -354,16 +351,16 @@ def test_priority_witness_includes_scenario_label(tmp_path: Path) -> None:
         methods=None,
         output=str(output_dir),
         method_selection="all",
-        audit_tau=[0.95],
         strict_units=True,
         tolerance=1e-12,
     )
     _header, rows = _read_csv_rows(Path(result.flow_priority_csv))
     row_lookup = {row["flow_id"]: row for row in rows}
-    witness = row_lookup["flow-amb"]["eta_0_95_witness"]
-    assert "Scenario Climate" in witness
-    assert "exchange:ex-amb" in witness
-    assert "cf=100" in witness
+    witness_kind = row_lookup["flow-amb"]["peak_cf_context_kind"]
+    witness_id = row_lookup["flow-amb"]["peak_cf_context_id"]
+    assert row_lookup["flow-amb"]["peak_category_name"] == "Scenario Climate"
+    assert witness_kind == "finite_cf"
+    assert witness_id
 
 
 def test_shared_regional_location_creates_shared_rows_not_cartesian() -> None:

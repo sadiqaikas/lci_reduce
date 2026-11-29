@@ -352,25 +352,8 @@ class PriorityResult:
 
 
 @dataclass
-class PriorityTauPair:
-    """Mapping between one tau value and its compact CSV columns.
-
-    The analyser detects these pairs dynamically from the compact CSV header.
-    """
-    tau: float
-    token: str
-    eta_column: str
-    loss_column: str
-    witness_column: str
-
-
-@dataclass
 class PriorityRow:
     """One parsed row from the compact priority CSV schema.
-
-    The ``metrics`` mapping stores per-tau triples:
-
-    ``(eta, loss_max, witness_string)``
     """
     raw: dict[str, str]
     flow_id: str
@@ -380,10 +363,49 @@ class PriorityRow:
     reference_unit: str
     occurrence_count: int
     characterised_occurrence_count: int
-    tau_entry_min: float | None
-    tau_entry_median: float | None
-    tau_entry_max: float | None
-    metrics: dict[str, tuple[float, float, str]]
+    exposure_max: float
+    peak_process_id: str
+    peak_process_name: str
+    peak_method_id: str
+    peak_method_name: str
+    peak_category_id: str
+    peak_category_name: str
+    peak_cf_context_kind: str
+    peak_cf_context_id: str
+    peak_side: str
+    peak_tie_count: int
+    outside_peak_context_max: float
+
+    @property
+    def peak_context_key(self) -> tuple[str, str, str, str, str]:
+        return (
+            self.peak_process_id,
+            self.peak_method_id,
+            self.peak_category_id,
+            self.peak_cf_context_id,
+            self.peak_side,
+        )
+
+    @property
+    def peak_context_display(self) -> str:
+        parts = [
+            self.peak_process_name or self.peak_process_id,
+            self.peak_method_name or self.peak_method_id,
+            self.peak_category_name or self.peak_category_id,
+            self.peak_cf_context_kind or self.peak_cf_context_id,
+            self.peak_side,
+        ]
+        return " | ".join(part for part in parts if part)
+
+    @property
+    def peak_lcia_context_id(self) -> str:
+        if not any(self.peak_context_key):
+            return ""
+        return "|".join(self.peak_context_key)
+
+    @property
+    def peak_lcia_context_names(self) -> str:
+        return self.peak_context_display
 
 
 @dataclass
@@ -395,7 +417,6 @@ class PriorityDataset:
     """
     csv_path: str
     rows: list[PriorityRow]
-    tau_pairs: list[PriorityTauPair]
     metadata_path: str = ""
     metadata: dict[str, Any] = field(default_factory=dict)
 
@@ -408,21 +429,19 @@ class FlowAnalysisResult:
     view model.  That makes it easy to inspect in notebooks, serialize to JSON,
     or assert against in tests.
 
-    ``loss_max_flows`` is the preferred name for the per-flow detailed section.
-    ``selected_flows`` is kept as a backward-compatible alias of the same data.
+    ``exposure_flows`` is the per-flow detailed section.
     """
     requested_flow_ids: list[str]
     requested_flow_names: list[str]
     requested_result_types: list[str]
-    tau: float
     matched_flow_ids: list[str]
     unmatched_flow_ids: list[str]
     unmatched_flow_names: list[str]
     ambiguous_names: dict[str, list[str]]
-    loss_max_flows: list[dict[str, Any]] | None = None
+    exposure_flows: list[dict[str, Any]] | None = None
     selected_flows: list[dict[str, Any]] | None = None
-    eta_bounds: dict[str, Any] | None = None
-    witness_processes: list[dict[str, Any]] | None = None
+    exposure_bounds: dict[str, Any] | None = None
+    peak_contexts: list[dict[str, Any]] | None = None
     top_n_repair: list[dict[str, Any]] | None = None
     least_n_repair: list[dict[str, Any]] | None = None
     coverage_summary: dict[str, Any] | None = None

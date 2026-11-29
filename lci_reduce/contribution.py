@@ -8,7 +8,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 import numpy as np
 
 from .cf_resolution import CFResolutionManager
-from .errors import MissingFlowError, ScenarioExpansionError
+from .errors import DataFormatError, MissingFlowError, ScenarioExpansionError
 from .lcia import candidates_for_flow, resolve_admissible_cf_set_for_exchange
 from .models import (
     CFAmbiguityStats,
@@ -38,7 +38,10 @@ def exchange_amount(exchange: Dict[str, Any]) -> float:
     amount = exchange.get("amount")
     if amount is None:
         raise ValueError("Exchange is missing amount")
-    return float(amount)
+    value = float(amount)
+    if not np.isfinite(value):
+        raise DataFormatError("Exchange amount must be finite.")
+    return value
 
 
 def exchange_flow_id(exchange: Dict[str, Any]) -> Optional[str]:
@@ -435,6 +438,8 @@ def _prepare_admissible_options(
             option.candidate.cf_region,
         )
         contribution = float(option.conversion_factor) * float(option.candidate.cf_value) * exchange_amount(exchange)
+        if not np.isfinite(contribution):
+            raise DataFormatError("Characterised contribution is non-finite; check exchange amounts, CFs and unit conversions.")
         effect_key = _prepared_option_effect_key(
             location_key=location_key,
             contribution=contribution,

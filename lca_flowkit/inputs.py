@@ -9,7 +9,6 @@ They make two decisions explicit for audit purposes:
 
 from __future__ import annotations
 
-from .ecospold1 import load_ecospold1_bundle
 from .errors import DataFormatError
 from .jsonld import load_jsonld_bundle
 from .method_selection import select_categories
@@ -18,18 +17,15 @@ from .utils import detect_source_family, iter_source_entries
 
 
 def load_bundle(source: str) -> DatasetBundle:
-    """Load one source bundle by detecting whether it is JSON-LD or EcoSpold1.
+    """Load one JSON-LD source bundle.
 
-    The function deliberately delegates the actual parsing to a format-specific
-    reader after the family has been identified.  That keeps downstream code
-    free from ``if jsonld else ecospold`` branches.
+    XML/SPOLD inputs are intentionally unsupported. The package works on
+    openLCA JSON-LD ZIP/folder inputs only.
     """
     entries = iter_source_entries(source)
     family = detect_source_family(entries)
     if family == "jsonld":
         return load_jsonld_bundle(source, entries)
-    if family == "ecospold1":
-        return load_ecospold1_bundle(source, entries)
     raise DataFormatError(f"Unsupported detected family: {family}")
 
 
@@ -39,9 +35,7 @@ def resolve_categories(database_bundle: DatasetBundle, methods_path: str | None,
     Downstream workflows only work with one resolved list of impact categories.
     Keeping the merge here makes the scientific scope of a run explicit.
 
-    If an external methods source is supplied, it must match the database input
-    family.  Cross-family matching would create a scientifically unclear basis
-    for CF resolution, so the package rejects it.
+    External methods must also be JSON-LD.
     """
     categories: dict[str, ImpactCategory] = dict(database_bundle.categories)
     if methods_path:

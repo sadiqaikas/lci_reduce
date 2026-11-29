@@ -11,7 +11,7 @@ from typing import Any, Iterable
 
 from .errors import DataFormatError, LciReduceError
 from .manifest import write_manifest_csv
-from .priority_analyser import BASE_PRIORITY_COLUMNS, PriorityDataset, PriorityRecord, TauColumnPair, load_priority_dataset
+from .priority_analyser import BASE_PRIORITY_COLUMNS, PriorityDataset, PriorityRecord, load_priority_dataset
 
 
 _EPSILON = 1e-12
@@ -113,7 +113,6 @@ class GladTargetDataset:
 @dataclass(frozen=True)
 class PriorityGladRowResult:
     priority_row: PriorityRecord
-    pair: TauColumnPair
     target_results: dict[str, GladMatchResult]
 
 
@@ -121,7 +120,6 @@ class PriorityGladRowResult:
 class PriorityGladSummary:
     priority_csv: str
     metadata_json: str | None
-    selected_audit_tau: float
     summary_json_path: str
     compact_summary_csv_path: str
     per_target_full_csv_paths: dict[str, str]
@@ -187,13 +185,9 @@ def build_priority_name_context_unit_key(row: PriorityRecord) -> str:
     )
 
 
-def classify_unresolved_row(row: PriorityRecord, pair: TauColumnPair) -> str:
-    eta_value = row.eta(pair)
-    loss_value = row.loss_max(pair)
-    if eta_value > _EPSILON:
-        return "certificate_breaking"
-    if loss_value > _EPSILON:
-        return "group_risk_only"
+def classify_unresolved_row(row: PriorityRecord) -> str:
+    if row.exposure_max > _EPSILON:
+        return "lcia_exposed_unmatched"
     if row.characterised_occurrence_count <= 0:
         return "not_lcia_visible"
     return "low_priority_unmatched"
@@ -333,12 +327,10 @@ def match_priority_row_to_target(row: PriorityRecord, target_dataset: GladTarget
 def build_priority_glad_rows(
     priority_csv: str | Path,
     metadata_json: str | Path | None = None,
-    audit_tau: float | None = None,
     *,
     asset_dir: str | Path | None = None,
-) -> tuple[PriorityDataset, TauColumnPair, list[PriorityGladRowResult], dict[str, Any]]:
+) -> tuple[PriorityDataset, list[PriorityGladRowResult], dict[str, Any]]:
     dataset = load_priority_dataset(priority_csv, metadata_json)
-    pair = dataset.get_tau_pair(audit_tau)
     manifest = load_asset_manifest(asset_dir)
     rows: list[PriorityGladRowResult] = []
     for row in dataset.rows:
@@ -346,22 +338,20 @@ def build_priority_glad_rows(
             target_key: match_priority_row_to_target(row, load_target_dataset(target_key, asset_dir))
             for target_key in _TARGETS
         }
-        rows.append(PriorityGladRowResult(priority_row=row, pair=pair, target_results=target_results))
-    return dataset, pair, rows, manifest
+        rows.append(PriorityGladRowResult(priority_row=row, target_results=target_results))
+    return dataset, rows, manifest
 
 
 def write_priority_glad_outputs(
     priority_csv: str | Path,
     output_dir: str | Path,
     metadata_json: str | Path | None = None,
-    audit_tau: float | None = None,
     *,
     asset_dir: str | Path | None = None,
 ) -> PriorityGladSummary:
-    dataset, pair, rows, asset_manifest = build_priority_glad_rows(
+    dataset, rows, asset_manifest = build_priority_glad_rows(
         priority_csv,
         metadata_json,
-        audit_tau,
         asset_dir=asset_dir,
     )
     output_root = Path(output_dir)
@@ -374,7 +364,7 @@ def write_priority_glad_outputs(
     for target_key, target_info in _TARGETS.items():
         full_rows = [serialise_priority_glad_row(item, item.target_results[target_key]) for item in rows]
         full_path = output_root / f"{target_key}_matches.csv"
-        write_manifest_csv(full_path, full_rows, priority_glad_output_columns(pair))
+        write_manifest_csv(full_path, full_rows, priority_glad_output_columns())
         per_target_full_csv_paths[target_key] = str(full_path)
 
         unresolved_items = [
@@ -382,10 +372,10 @@ def write_priority_glad_outputs(
             for item in rows
             if item.target_results[target_key].is_unresolved
         ]
-        unresolved_items.sort(key=lambda item: _unresolved_sort_key(item.priority_row, pair))
+        unresolved_items.sort(key=lambda item: _unresolved_sort_key(item.priority_row))
         unresolved_rows = [serialise_priority_glad_row(item, item.target_results[target_key]) for item in unresolved_items]
         unresolved_path = output_root / f"{target_key}_unmatched.csv"
-        write_manifest_csv(unresolved_path, unresolved_rows, priority_glad_output_columns(pair))
+        write_manifest_csv(unresolved_path, unresolved_rows, priority_glad_output_columns())
         per_target_unmatched_csv_paths[target_key] = str(unresolved_path)
 
         status_counts = {status: 0 for status in _FULL_STATUS_ORDER}
@@ -405,9 +395,6 @@ def write_priority_glad_outputs(
     summary_payload = {
         "priority_csv": str(priority_csv),
         "metadata_json": str(metadata_json) if metadata_json else "",
-        "selected_audit_tau": pair.tau,
-        "eta_column": pair.eta_column,
-        "loss_max_column": pair.loss_max_column,
         "total_rows": len(rows),
         "targets": list(_TARGETS),
         "target_status_counts": target_status_counts,
@@ -442,7 +429,6 @@ def write_priority_glad_outputs(
     return PriorityGladSummary(
         priority_csv=str(priority_csv),
         metadata_json=str(metadata_json) if metadata_json else None,
-        selected_audit_tau=pair.tau,
         summary_json_path=str(summary_json_path),
         compact_summary_csv_path=str(compact_summary_csv_path),
         per_target_full_csv_paths=per_target_full_csv_paths,
@@ -461,7 +447,6 @@ def format_priority_glad_report(summary: PriorityGladSummary) -> str:
         "Priority -> GLAD target matching",
         f"Priority CSV: {summary.priority_csv}",
         f"Metadata JSON: {summary.metadata_json or '-'}",
-        f"Selected tau: {format(float(summary.selected_audit_tau), '.15g')}",
         f"Total rows: {summary.total_rows}",
         f"Matched in all four targets: {summary.matched_all_targets}",
         f"Matched in no targets: {summary.matched_no_targets}",
@@ -491,13 +476,8 @@ def format_priority_glad_report(summary: PriorityGladSummary) -> str:
 def serialise_priority_glad_row(item: PriorityGladRowResult, match_result: GladMatchResult) -> dict[str, Any]:
     row = item.priority_row
     payload = {column: row.raw.get(column, "") for column in BASE_PRIORITY_COLUMNS}
-    payload[item.pair.eta_column] = row.raw.get(item.pair.eta_column, "")
-    payload[item.pair.loss_max_column] = row.raw.get(item.pair.loss_max_column, "")
     payload.update(
         {
-            "selected_audit_tau": item.pair.tau_label,
-            "eta_tau": row.eta(item.pair),
-            "loss_max_tau": row.loss_max(item.pair),
             "target_list": match_result.target_list,
             "match_status": match_result.match_status,
             "match_rule": match_result.match_rule,
@@ -507,21 +487,16 @@ def serialise_priority_glad_row(item: PriorityGladRowResult, match_result: GladM
             "matched_target_unit": match_result.matched_target_unit,
             "candidate_count": match_result.candidate_count,
             "notes": match_result.notes,
-            "unresolved_class": classify_unresolved_row(row, item.pair) if match_result.is_unresolved else "",
+            "unresolved_class": classify_unresolved_row(row) if match_result.is_unresolved else "",
             "candidate_rows": " || ".join(_candidate_text(candidate) for candidate in match_result.candidates),
         }
     )
     return payload
 
 
-def priority_glad_output_columns(pair: TauColumnPair) -> list[str]:
+def priority_glad_output_columns() -> list[str]:
     return [
         *BASE_PRIORITY_COLUMNS,
-        pair.eta_column,
-        pair.loss_max_column,
-        "selected_audit_tau",
-        "eta_tau",
-        "loss_max_tau",
         "target_list",
         "match_status",
         "match_rule",
@@ -601,10 +576,11 @@ def _ambiguity_note(uuid_matches: list[GladFlowRecord], key_matches: list[GladFl
     return "Name+Context+Unit produced multiple GLAD target candidates."
 
 
-def _unresolved_sort_key(row: PriorityRecord, pair: TauColumnPair) -> tuple[Any, ...]:
+def _unresolved_sort_key(row: PriorityRecord) -> tuple[Any, ...]:
     return (
-        -row.eta(pair),
-        -row.loss_max(pair),
+        -row.exposure_max,
+        -row.outside_peak_context_max,
+        -row.peak_tie_count,
         -row.characterised_occurrence_count,
         row.flow_id,
         row.original_order,

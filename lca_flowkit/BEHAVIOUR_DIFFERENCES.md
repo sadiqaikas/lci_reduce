@@ -40,8 +40,8 @@ Old behaviour:
 - ambiguity handling is spread across several modules, with sparse-cover optimisations and detailed GUI/CLI diagnostics.
 
 New behaviour:
-- the clean package builds explicit exact, finite, and regional scenario rows in one dedicated module;
-- admissible regional CF ambiguity is always represented explicitly in coverage rows;
+- the clean package builds explicit exact, finite, and regional CF-context rows in one dedicated module;
+- admissible regional CF ambiguity is always represented explicitly as CF-context variants;
 - if expansion becomes too large, the clean package raises `ScenarioExpansionError` instead of choosing one regional CF implicitly.
 
 Reason:
@@ -50,20 +50,20 @@ Reason:
 Change type:
 - scientific modelling clarification.
 
-## 4. EcoSpold1 flow matching
+## 4. JSON-LD-only input support
 
 Old behaviour:
-- EcoSpold1 support exists in the legacy implementation, but the clean rewrite uses an independently defined stable-ID scheme.
+- earlier drafts included XML reader and writer paths.
 
 New behaviour:
-- the clean package hashes EcoSpold1 method and process elementary flows with the same stable identity tuple:
-  flow name, category path, and flow type.
+- the clean package accepts openLCA JSON-LD inputs only;
+- XML/SPOLD inputs fail clearly and instruct the user to provide JSON-LD.
 
 Reason:
-- the rewrite must match LCIA factors to process flows without reusing the old parser directly.
+- XML support was removed because it introduced unreliable parsing and preservation behaviour outside the JSON-LD guarantees.
 
 Change type:
-- independent reimplementation.
+- scope reduction.
 
 ## 5. Exact grouped-flow analysis
 
@@ -85,7 +85,7 @@ Old behaviour:
 - the clean analyser accepted `result_types`, but the argument did not materially change the returned payload.
 
 New behaviour:
-- `result_types` now acts as a real output-section filter for `eta_bounds`, `loss_max_flows`, `witness_processes`, `top_n_repair`, `least_n_repair`, and `coverage_summary`;
+- `result_types` now acts as a real output-section filter for `exposure_bounds`, `exposure_flows`, `peak_contexts`, `top_n_repair`, `least_n_repair`, and `coverage_summary`;
 - request bookkeeping such as matched/unmatched flows is always returned.
 
 Reason:

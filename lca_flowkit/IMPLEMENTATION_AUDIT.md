@@ -8,7 +8,6 @@
 - `lca_flowkit/utils.py`
 - `lca_flowkit/method_selection.py`
 - `lca_flowkit/jsonld.py`
-- `lca_flowkit/ecospold1.py`
 - `lca_flowkit/inputs.py`
 - `lca_flowkit/units.py`
 - `lca_flowkit/scenarios.py`
@@ -27,8 +26,8 @@
 
 ## Package structure
 
-- `jsonld.py` and `ecospold1.py` are independent readers.
-- `inputs.py` selects the reader and merges optional method inputs.
+- `jsonld.py` is the JSON-LD reader.
+- `inputs.py` loads JSON-LD inputs and merges optional method inputs.
 - `units.py` handles strict unit compatibility.
 - `scenarios.py` builds exact, finite, and regional coverage rows.
 - `cover.py` implements deterministic weighted greedy signed tau-cover and greedy ladders.
@@ -56,12 +55,11 @@ The clean package adds controlled coverage for:
 - real regional CF ambiguity;
 - scenario-expansion failure when regional rows exceed the configured limit;
 - uncharacterised elementary-flow retention in the reducer;
-- malformed EcoSpold1 XML handling;
 - grouped-flow analyser conservative bounds;
 - `analyse_flows(result_types=...)` output filtering;
 - `analyse_flows(all_flows=True)` whole-file selection and selector validation;
 - basic JSON-LD parity checks against the legacy implementation;
-- EcoSpold1 reduction and priority-file generation.
+- unsupported XML/SPOLD input rejection.
 
 ## Performance choices
 
@@ -69,7 +67,7 @@ The clean package adds controlled coverage for:
 - the greedy selector uses dense NumPy arrays for readability and deterministic behaviour;
 - regional ambiguity uses a union-of-locations table with within-location products, not a full cross-product of regional cases;
 - only metadata-equivalent CF candidates are collapsed before scenario expansion;
-- compact priority analysis stays ledger-free and uses conservative grouped bounds.
+- compact priority analysis uses conservative grouped exposure bounds.
 
 ## Behaviour copied from the existing implementation
 
@@ -78,19 +76,19 @@ The clean package adds controlled coverage for:
 - the greedy score is weighted by inverse full-row magnitude;
 - tie-breaking is deterministic by exchange ID then original order;
 - provider-linked and quantitative-reference exchanges are retained;
-- compact priority metrics report `eta`, `eta_witness`, and `loss_max`.
+- compact priority metrics report `exposure_max`, one deterministic peak LCIA context, peak tie count, and outside-peak maximum.
 
 ## Intentional behaviour changes
 
 - no GUI code or GUI-facing analysis objects;
 - no PDF report generation in the clean package;
+- no XML/SPOLD reader or writer path;
 - regional CF ambiguity is always expanded explicitly and never resolved through a deterministic fallback mode;
 - grouped-flow analyser warnings are always explicit.
 
 ## Unresolved scientific or technical uncertainties
 
-- The clean package does not emit a full contribution ledger, so grouped-flow failures remain conservative screens only.
-- The EcoSpold1 writer preserves structural validity, but it does not preserve original XML formatting or comments byte-for-byte.
+- The clean package does not emit the full context-by-flow matrix, so grouped-flow exposure remains a conservative screen only.
 - The rewrite is package-first but still lives inside the repository's shared root packaging metadata rather than a standalone `lca_flowkit` distribution root.
 - The clean package currently omits some legacy convenience outputs such as the PDF report and GUI-facing analysis exports.
 - Distinct CF candidates can now remain as separate scenario rows even when they lead to identical numeric contributions, provided their scientific metadata differs; this is intentional for auditability but can increase row counts.
@@ -99,10 +97,9 @@ The clean package adds controlled coverage for:
 
 Executed during this work:
 
-- `PYTHONPYCACHEPREFIX=/private/tmp/lca_flowkit_pyc .venv/bin/python -m pytest tests/test_lca_flowkit_cf.py tests/test_lca_flowkit_analysis.py tests/test_lca_flowkit_workflows.py -q`
-- `PYTHONPYCACHEPREFIX=/private/tmp/lca_flowkit_pyc .venv/bin/python -m pytest -q`
+- `PYTHONPYCACHEPREFIX=/private/tmp/lci_reduce_pycache .venv/bin/python -m pytest tests/test_lca_flowkit_workflows.py::test_priority_and_reducer_match_legacy_on_simple_jsonld tests/test_priority_analyser.py::test_filter_and_match_helpers_use_exposure_schema tests/test_priority_glad_gui.py::test_export_actions_write_expected_files -q`
+- `PYTHONPYCACHEPREFIX=/private/tmp/lci_reduce_pycache .venv/bin/python -m pytest -q`
 
 Result at completion:
 
-- `194 passed`
-- warnings were limited to existing `matplotlib`/`pyparsing` deprecation warnings from the environment.
+- `186 passed`
