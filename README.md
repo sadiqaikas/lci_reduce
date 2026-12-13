@@ -1,3 +1,7 @@
+[![Tests](https://github.com/sadiqaikas/lci_reduce/actions/workflows/tests.yml/badge.svg?branch=main)](https://github.com/sadiqaikas/lci_reduce/actions/workflows/tests.yml)
+
+
+
 lci_reduce
 
 "lci_reduce" is a Python tool for life cycle inventory (LCI) database reduction and LCIA-informed elementary flow prioritisation. It operates directly on openLCA JSON-LD database archives without modifying the original database.

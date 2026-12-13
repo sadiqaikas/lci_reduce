@@ -8,9 +8,6 @@ version = "0.1.0"
 description = "ZIP-only reduction of openLCA JSON-LD databases using deterministic signed tau-cover."
 readme = "README.md"
 requires-python = ">=3.9"
-authors = [
-  { name = "OpenAI Codex" }
-]
 dependencies = [
   "matplotlib>=3.8",
   "numpy>=1.24",
