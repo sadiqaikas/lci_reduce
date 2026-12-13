@@ -12,6 +12,10 @@ from .archive_reader import index_archive, inspect_archives
 from .ambiguity_explorer import explore_ambiguities
 from .flow_priority import create_flow_priority
 from .reduction_runner import ProgressCallback, create_lite_database
+from .method_family_batch import (
+    ALL_METHOD_FAMILIES, SELECTED_METHOD_FAMILIES, MethodFamilyBatchResult,
+    create_all_method_families, create_method_family_batch,
+)
 from .models import AmbiguityExploreConfig, CreateConfig, FlowPriorityConfig
 from .priority_analyser import (
     PriorityRecord,
@@ -67,6 +71,8 @@ CLI_GUIDE_SECTIONS = [
         ),
         "notes": [
             "Use `--method-selection all` to include every detected LCIA category, or pass your existing selection string if you already use a narrower set.",
+            "Use `--method-selection all-families` to discover all methods automatically and run each method with all its categories separately, with a combined reduction summary.",
+            "Use `--method-selection selected-families:<uuid>,<uuid>` to run only the chosen methods separately, with the same combined summary.",
             "Strict units are on by default. If unit compatibility is ambiguous, the run should fail instead of guessing.",
             "Expected outputs are `reduced_database.zip`, `run_summary.json`, and `reduction_debug.ndjson`.",
         ],
@@ -237,7 +243,10 @@ def build_parser() -> argparse.ArgumentParser:
     create_parser.add_argument("--methods")
     create_parser.add_argument("--output", required=True)
     create_parser.add_argument("--tau", required=True, type=float)
-    create_parser.add_argument("--method-selection", required=True)
+    create_parser.add_argument(
+        "--method-selection", required=True,
+        help="all, family:<text>, method:<name or uuid>, category:<name or uuid>, all-families, or selected-families:<uuid>,<uuid> (separate runs).",
+    )
     create_parser.add_argument(
         "--uncharacterised-policy",
         default="drop",
@@ -328,6 +337,14 @@ def build_parser() -> argparse.ArgumentParser:
     repair_parser.add_argument("--thresholds", default="0.90,0.95,0.99", help="Comma-separated coverage fractions in (0,1].")
     repair_parser.add_argument("--no-plots", action="store_true")
     repair_parser.add_argument("--verbose", action="store_true")
+    grouped_parser = subparsers.add_parser("evaluate-grouped-bounds", help="Compare Priority File bounds with reference shares for ten fixed bins.")
+    grouped_parser.add_argument("--database", required=True)
+    grouped_parser.add_argument("--priority-csv", required=True)
+    grouped_parser.add_argument("--metadata-json", required=True)
+    grouped_parser.add_argument("--methods", help="Original external LCIA ZIP/folder, only when required by priority metadata.")
+    grouped_parser.add_argument("--output", required=True)
+    grouped_parser.add_argument("--no-plots", action="store_true")
+    grouped_parser.add_argument("--verbose", action="store_true")
     return parser
 
 
@@ -407,6 +424,13 @@ def create_command(
         max_candidate_set_size=max_candidate_set_size,
         fail_fast=fail_fast,
     )
+    if method_selection.strip() == ALL_METHOD_FAMILIES:
+        return create_all_method_families(config, progress_callback=progress_callback)
+    if method_selection.strip().startswith(SELECTED_METHOD_FAMILIES + ":"):
+        return create_method_family_batch(
+            config, method_ids=method_selection.strip().split(":", 1)[1].split(","),
+            progress_callback=progress_callback,
+        )
     return create_lite_database(config, progress_callback=progress_callback)
 
 
@@ -647,6 +671,14 @@ def main(argv: Optional[list[str]] = None) -> int:
                 max_candidate_set_size=args.max_candidate_set_size,
                 fail_fast=args.fail_fast,
             )
+            if isinstance(result, MethodFamilyBatchResult):
+                print(json.dumps({
+                    "status": result.summary["status"],
+                    "summary_csv": result.summary_csv,
+                    "summary_json": result.summary_json,
+                    "output_zips": [row["output_zip"] for row in result.summary["methods"] if row["output_zip"]],
+                }, indent=2, ensure_ascii=True))
+                return 0
             print(
                 json.dumps(
                     {
@@ -712,6 +744,16 @@ def main(argv: Optional[list[str]] = None) -> int:
                 output_ranked_csv=args.output_ranked_csv,
             )
             print(format_analyse_priority_report(summary))
+        elif args.command == "evaluate-grouped-bounds":
+            from .grouped_bound_evaluation import GroupedBoundConfig, evaluate_grouped_bounds
+            result = evaluate_grouped_bounds(
+                GroupedBoundConfig(args.database, args.priority_csv, args.metadata_json, args.output,
+                                   args.methods, not args.no_plots),
+                progress=(lambda message: print(message, file=sys.stderr, flush=True)) if args.verbose else None,
+            )
+            print(json.dumps({"status": result["status"], "outputs": result["outputs"], "validation": result["validation"]}, indent=2))
+            if result["status"] == "validation_failed":
+                return 1
         elif args.command == "evaluate-repair":
             from .mapping_repair import RepairConfig, evaluate_mapping_repair
             result = evaluate_mapping_repair(

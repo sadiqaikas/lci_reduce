@@ -27,3 +27,4 @@ Both workflows are also accessible through the command-line interface.
 Scope
 
 All coverage guarantees are conditional on the selected LCIA categories, resolved characterisation factors and unit conversions. The original database remains unchanged.
+

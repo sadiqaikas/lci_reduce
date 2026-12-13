@@ -17,6 +17,8 @@ from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
     QComboBox,
+    QDialog,
+    QDialogButtonBox,
     QFileDialog,
     QFormLayout,
     QFrame,
@@ -26,6 +28,8 @@ from PySide6.QtWidgets import (
     QHeaderView,
     QLabel,
     QLineEdit,
+    QListWidget,
+    QListWidgetItem,
     QMainWindow,
     QMessageBox,
     QPlainTextEdit,
@@ -59,6 +63,7 @@ from .greedy_exact_diagnostic import (
     GreedyExactDiagnosticConfig,
 )
 from .models import CreateProgressUpdate, DatabaseReductionGroup, TauReductionRun
+from .method_family_batch import ALL_METHOD_FAMILIES, SELECTED_METHOD_FAMILIES, MethodFamilyBatchResult
 from .reduction_curves import clone_run, curve_point_is_valid, export_curve_rows, extract_run_metadata, group_warnings
 
 
@@ -323,6 +328,43 @@ class AnimatedCard(QFrame):
         self._toggle_button.setText(f"{prefix}  {self._title}")
 
 
+class MethodFamilyPicker(QDialog):
+    """Check one or more method UUIDs for independent reductions."""
+
+    def __init__(self, parent, methods: dict, ordered: list[str], checked: set[str], prompt: str) -> None:
+        super().__init__(parent)
+        self.setWindowTitle("Choose method families from database")
+        self.resize(760, 440)
+        layout = QVBoxLayout(self)
+        label = QLabel(prompt)
+        label.setWordWrap(True)
+        layout.addWidget(label)
+        self.method_list = QListWidget()
+        for method_id in ordered:
+            method = methods[method_id]
+            count = len(method["categories"])
+            item = QListWidgetItem(f"{method['name']} | {count} categories | {method_id}")
+            item.setData(Qt.ItemDataRole.UserRole, method_id)
+            item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
+            item.setCheckState(Qt.CheckState.Checked if method_id in checked else Qt.CheckState.Unchecked)
+            self.method_list.addItem(item)
+        layout.addWidget(self.method_list)
+        self.buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        self.buttons.accepted.connect(self.accept)
+        self.buttons.rejected.connect(self.reject)
+        self.method_list.itemChanged.connect(self._update_accept)
+        layout.addWidget(self.buttons)
+        self._update_accept()
+
+    def selected_method_ids(self) -> list[str]:
+        return [self.method_list.item(i).data(Qt.ItemDataRole.UserRole)
+                for i in range(self.method_list.count())
+                if self.method_list.item(i).checkState() == Qt.CheckState.Checked]
+
+    def _update_accept(self) -> None:
+        self.buttons.button(QDialogButtonBox.StandardButton.Ok).setEnabled(bool(self.selected_method_ids()))
+
+
 class MainWindow(QMainWindow):
     def __init__(self) -> None:
         super().__init__()
@@ -333,6 +375,21 @@ class MainWindow(QMainWindow):
         self.output_edit = QLineEdit()
         self.tau_edit = QLineEdit("0.95")
         self.selection_edit = QLineEdit("all")
+        self.choose_method_button = QPushButton("Choose method families...")
+        self.choose_method_button.setObjectName("secondary")
+        self.choose_method_button.setToolTip(
+            "Choose one or more database methods. Each uses all its categories in a separate reduction, "
+            "with a combined reduction summary."
+        )
+        self.choose_method_button.clicked.connect(self.choose_database_method)
+        self._method_picker_database = ""
+        self.all_families_checkbox = QCheckBox("All method families, one at a time")
+        self.all_families_checkbox.setToolTip(
+            "Automatically discover each LCIA method and use all its categories together. "
+            "Each run starts from the original database and writes a separate ZIP. "
+            "A final CSV/JSON summary compares the reductions. No method list is needed."
+        )
+        self.all_families_checkbox.toggled.connect(self.selection_edit.setDisabled)
         self.policy_combo = QComboBox()
         self.policy_combo.addItems(["keep", "drop", "fail"])
         self.policy_combo.setCurrentText("drop")
@@ -735,11 +792,15 @@ class MainWindow(QMainWindow):
         button.clicked.connect(callback)
         return button
 
-    def _method_selection_row(self, line_edit: QLineEdit, help_button: QPushButton) -> QWidget:
+    def _method_selection_row(
+        self, line_edit: QLineEdit, help_button: QPushButton, picker_button: QPushButton | None = None,
+    ) -> QWidget:
         row = QHBoxLayout()
         row.setContentsMargins(0, 0, 0, 0)
         row.setSpacing(6)
         row.addWidget(line_edit, 1)
+        if picker_button is not None:
+            row.addWidget(picker_button)
         row.addWidget(help_button)
         container = QWidget()
         container.setLayout(row)
@@ -767,6 +828,73 @@ class MainWindow(QMainWindow):
 
     def show_method_selection_help(self) -> None:
         QMessageBox.information(self, "Method selection syntax", self._method_selection_help_text())
+
+    def choose_database_method(self) -> None:
+        if self._reduction_thread is not None:
+            return
+        database = self.database_edit.text().strip()
+        if not database:
+            QMessageBox.warning(self, "Missing input", "Select a database archive first.")
+            return
+        self._method_picker_database = database
+        self.set_busy(True, "Reading method families from the database...")
+        worker = InspectWorker(database, None)
+        worker.finished.connect(self._show_database_method_picker)
+        worker.failed.connect(self._handle_worker_failure)
+        self._start_reduction_worker(worker, mode="method_picker")
+
+    @Slot(object)
+    def _show_database_method_picker(self, result: object) -> None:
+        if not isinstance(result, dict):
+            return
+        if self.database_edit.text().strip() != self._method_picker_database:
+            self.append_status("Database changed during the scan. Choose method family again to refresh the list.")
+            return
+        methods: dict[str, dict] = {}
+        unassigned = 0
+        for category in result.get("lcia_categories", []):
+            method_id = category.get("method_id")
+            if not method_id:
+                unassigned += 1
+                continue
+            method = methods.setdefault(method_id, {
+                "name": category.get("method_name") or method_id, "categories": set(),
+            })
+            method["categories"].add(category["category_id"])
+        if not methods:
+            QMessageBox.information(
+                self, "No method families found",
+                "The selected database has no LCIA categories linked to an identifiable method UUID. "
+                "You can still use the existing selection field and optional external methods input.",
+            )
+            return
+        ordered = sorted(methods, key=lambda key: (methods[key]["name"].casefold(), key))
+        current = self.selection_edit.text().strip()
+        checked = set()
+        if self.all_families_checkbox.isChecked():
+            checked = set(ordered)
+        elif current.startswith(SELECTED_METHOD_FAMILIES + ":"):
+            checked = set(current.split(":", 1)[1].split(","))
+        elif current.startswith("method:"):
+            checked = {current.split(":", 1)[1]}
+        prompt = (
+            "Check one or more method families. Each uses all its categories in an independent reduction "
+            "from the original database, with a separate ZIP and a combined reduction summary.\n"
+            "This selects the database's LCIA methods and clears the optional external methods input."
+        )
+        if unassigned:
+            prompt += f"\n{unassigned} categories have no unambiguous method UUID and cannot be listed as families."
+        dialog = MethodFamilyPicker(self, methods, ordered, checked, prompt)
+        accepted = dialog.exec() == QDialog.DialogCode.Accepted
+        selected = dialog.selected_method_ids()
+        dialog.deleteLater()
+        if accepted and selected and self.database_edit.text().strip() == self._method_picker_database:
+            self.all_families_checkbox.setChecked(False)
+            self.use_database_methods()
+            self.selection_edit.setText(SELECTED_METHOD_FAMILIES + ":" + ",".join(selected))
+            self.append_status("Selected independent method-family reductions: " + ", ".join(
+                f"{methods[method_id]['name']} [{method_id}]" for method_id in selected
+            ))
 
     def _make_stat_card(self, label: str, value_label: QLabel) -> QWidget:
         box = QFrame()
@@ -815,6 +943,10 @@ class MainWindow(QMainWindow):
         self._close_after_repair = False
         self.mapping_repair_panel.finished.connect(self._repair_finished_for_close)
         tabs.addTab(self.mapping_repair_panel, "Mapping repair evaluation")
+        from .grouped_bound_gui import GroupedBoundPanel
+        self.grouped_bound_panel = GroupedBoundPanel()
+        self.grouped_bound_panel.finished.connect(self._repair_finished_for_close)
+        tabs.addTab(self.grouped_bound_panel, "Grouped Bound Evaluation")
         tabs.addTab(self._build_curves_tab(), "Reduction curves")
         tabs.addTab(self._build_cli_tab(), "CLI info")
         tabs.currentChanged.connect(self._maybe_load_lazy_tabs)
@@ -823,9 +955,11 @@ class MainWindow(QMainWindow):
         self.setCentralWidget(central)
 
     def closeEvent(self, event) -> None:
-        if self.mapping_repair_panel.running:
+        running = [panel for panel in (self.mapping_repair_panel, self.grouped_bound_panel) if panel.running]
+        if running:
             self._close_after_repair = True
-            self.mapping_repair_panel.cancel()
+            for panel in running:
+                panel.cancel()
             event.ignore()
             return
         super().closeEvent(event)
@@ -954,7 +1088,10 @@ class MainWindow(QMainWindow):
         settings_form = QFormLayout(settings_group)
         settings_form.setSpacing(10)
         settings_form.addRow("Tau", self.tau_edit)
-        settings_form.addRow("Method selection", self._method_selection_row(self.selection_edit, self.selection_help_button))
+        settings_form.addRow("Method selection", self._method_selection_row(
+            self.selection_edit, self.selection_help_button, self.choose_method_button,
+        ))
+        settings_form.addRow("", self.all_families_checkbox)
         settings_form.addRow("Uncharacterised policy", self.policy_combo)
         settings_form.addRow("", self.strict_units)
         settings_form.addRow("", self.allow_water_mass_volume_override)
@@ -1702,6 +1839,7 @@ class MainWindow(QMainWindow):
         self.diagnostic_progress_bar.setValue(0)
 
     def _set_run_controls_enabled(self, enabled: bool) -> None:
+        self.choose_method_button.setEnabled(enabled)
         if self.inspect_button is not None:
             self.inspect_button.setDisabled(not enabled)
         if self.create_button is not None:
@@ -2033,6 +2171,8 @@ class MainWindow(QMainWindow):
             message = "Database method scan finished."
         elif mode == "inspect":
             message = "Inspect finished."
+        elif mode == "method_picker":
+            message = "Method family scan finished."
         elif mode == "create":
             message = "Create finished."
             self.set_busy(False, message)
@@ -2247,7 +2387,7 @@ class MainWindow(QMainWindow):
             methods=self.methods_edit.text().strip() or None,
             output=output,
             tau=tau,
-            method_selection=self.selection_edit.text(),
+            method_selection=ALL_METHOD_FAMILIES if self.all_families_checkbox.isChecked() else self.selection_edit.text(),
             uncharacterised_policy=self.policy_combo.currentText(),
             strict_units=self.strict_units.isChecked(),
             tolerance=1e-12,
@@ -2399,6 +2539,19 @@ class MainWindow(QMainWindow):
 
     @Slot(object)
     def _handle_create_result(self, result: object) -> None:
+        if isinstance(result, MethodFamilyBatchResult):
+            self.set_output_paths([
+                result.summary_csv, result.summary_json,
+                *[row["output_zip"] for row in result.summary["methods"] if row["output_zip"]],
+            ])
+            self.append_status(f"Method-family batch: {result.summary['status']}")
+            for row in result.summary["methods"]:
+                self.append_status(
+                    f"{row['method_name']} [{row['method_id']}]: {row['status']} | "
+                    f"removed {row['n_elementary_removed']}/{row['n_elementary_before']} elementary exchanges "
+                    f"({row['reduction_percent_elementary']:.2f}%)"
+                )
+            return
         output_text: list[str] = []
         if hasattr(result, "output_zip"):
             output_text.extend(

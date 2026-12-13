@@ -399,6 +399,44 @@ def _compatible_metadata(metadata: dict, config: RepairConfig) -> FlowPriorityCo
                              bool(metadata.get("allow_water_mass_volume_override", False)), rows, candidates)
 
 
+def validate_priority_replay(dataset, audit, report: dict) -> None:
+    """Shared compatibility check for contribution-based priority experiments."""
+    metadata = dataset.metadata
+    replay = {row["flow_id"]: row for row in audit.rows}
+    supplied_ids = {row.flow_id for row in dataset.rows}
+    if set(replay) != supplied_ids:
+        report.setdefault("identity_diagnostics", {}).update(
+            missing_priority_ids=sorted(set(replay) - supplied_ids),
+            extra_priority_ids=sorted(supplied_ids - set(replay)))
+        raise RepairEvaluationError("Priority flow population differs from the audited inventory; regenerate the priority file.")
+    mismatches = []
+    for record in dataset.rows:
+        for key, value in replay[record.flow_id].items():
+            if str(record.raw.get(key, "")).strip() != str(value).strip():
+                mismatches.append({"flow_id": record.flow_id, "field": key,
+                                   "stored": record.raw.get(key), "replayed": str(value)})
+    report["priority_replay_mismatches"] = mismatches
+    if mismatches:
+        raise RepairEvaluationError("Priority values/witnesses differ from the source assessment. Regenerate the priority file.")
+    for key in ("selected_methods", "selected_impact_categories", "unit_policy", "cf_resolution_policy",
+                "allow_water_mass_volume_override", "n_elementary_occurrences_total", "n_processes_total",
+                "n_flows_ranked", "lcia_method_source", "internal_lcia_methods_ignored"):
+        if metadata.get(key) != audit.metadata.get(key):
+            raise RepairEvaluationError(f"Priority metadata mismatch: {key}.")
+    if audit.metadata.get("n_warning_records", 0) and any(
+            w.get("object_type") == "input_archive" for w in audit.metadata.get("warnings", [])):
+        raise RepairEvaluationError("Malformed input objects were skipped; a complete-population experiment cannot be certified.")
+
+
+def group_bounds(flows: Sequence[RepairFlow], operation_count: int) -> dict:
+    """Static grouped bounds using the established initial bound state only.
+
+    The generator is never advanced through a repair step. This keeps the raw
+    formulas and numerical enclosures identical across the two experiments.
+    """
+    return next(bound_curve(flows, operation_count))
+
+
 def evaluate_mapping_repair(config: RepairConfig, *, progress: Callable[[str], None] | None = None,
                            cancelled: Callable[[], bool] | None = None) -> dict:
     """Run an experiment, writing only new analysis sidecars in output_dir.
@@ -498,29 +536,7 @@ def evaluate_mapping_repair(config: RepairConfig, *, progress: Callable[[str], N
             progress_callback=lambda update: check(update.message),
         )
         check("Validating the replayed priority values and assessment settings...")
-        replay = {row["flow_id"]: row for row in audit.rows}
-        if set(replay) != set(by_id):
-            report["identity_diagnostics"].update(missing_priority_ids=sorted(set(replay) - set(by_id)),
-                                                  extra_priority_ids=sorted(set(by_id) - set(replay)))
-            raise RepairEvaluationError("Priority flow population differs from the audited inventory; regenerate the priority file.")
-        mismatches = []
-        for record in dataset.rows:
-            expected = replay[record.flow_id]
-            for key, value in expected.items():
-                if str(record.raw.get(key, "")).strip() != str(value).strip():
-                    mismatches.append({"flow_id": record.flow_id, "field": key,
-                                       "stored": record.raw.get(key), "replayed": str(value)})
-        report["priority_replay_mismatches"] = mismatches
-        if mismatches:
-            raise RepairEvaluationError("Priority values/witnesses differ from the source assessment. Regenerate the priority file.")
-        for key in ("selected_methods", "selected_impact_categories", "unit_policy", "cf_resolution_policy",
-                    "allow_water_mass_volume_override", "n_elementary_occurrences_total", "n_processes_total",
-                    "n_flows_ranked", "lcia_method_source", "internal_lcia_methods_ignored"):
-            if metadata.get(key) != audit.metadata.get(key):
-                raise RepairEvaluationError(f"Priority metadata mismatch: {key}.")
-        if audit.metadata.get("n_warning_records", 0) and any(
-                w.get("object_type") == "input_archive" for w in audit.metadata.get("warnings", [])):
-            raise RepairEvaluationError("Malformed input objects were skipped; a complete-population experiment cannot be certified.")
+        validate_priority_replay(dataset, audit, report)
         report["assessment"] = audit.metadata
         report["engine_source_sha256"] = {
             name: _hash_path(str(Path(__file__).with_name(name)))
