@@ -1,4 +1,3 @@
-[![Tests](https://github.com/sadiqaikas/lci_reduce/actions/workflows/tests.yml/badge.svg?branch=main)](https://github.com/sadiqaikas/lci_reduce/actions/workflows/tests.yml)
 
 
 
